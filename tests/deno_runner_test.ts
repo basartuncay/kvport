@@ -5,7 +5,7 @@ for (const c of cases) {
   Deno.test(c.name, async () => {
     const kv = await Deno.openKv(":memory:");
     try {
-      await c.fn(kv as never, assert);
+      await c.fn(kv as never, assert, { KvU64: Deno.KvU64 });
     } finally {
       kv.close();
     }
