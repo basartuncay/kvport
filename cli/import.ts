@@ -1,6 +1,9 @@
 import { isBase64 } from "./digest.ts";
+import { decodeKey, MAX_WRITE_KEY_BYTES } from "../src/codec/key.ts";
+import { decodeValue, MAX_VALUE_BYTES, valueSize } from "../src/codec/value.ts";
 
 export const MAX_BODY = 1024 * 1024;
+const MAX_LINE = MAX_BODY - 1024; // margin below the server's body cap
 export const MAX_LINES = 500;
 const enc = new TextEncoder();
 
@@ -21,7 +24,7 @@ export function validateNdjson(text: string): string[] {
   text.split("\n").forEach((line, i) => {
     const n = i + 1;
     if (line === "") return;
-    if (enc.encode(line).length + 1 > MAX_BODY) {
+    if (enc.encode(line).length + 1 > MAX_LINE) {
       return errors.push(`line ${n}: exceeds 1 MiB`);
     }
     let o: Record<string, unknown>;
@@ -42,6 +45,19 @@ export function validateNdjson(text: string): string[] {
     }
     if (typeof o.v !== "string") {
       return errors.push(`line ${n}: v is not a string`);
+    }
+    // same checks as the admin endpoint, so bad data fails before any POST
+    try {
+      const k = Uint8Array.from(atob(o.k), (c) => c.charCodeAt(0));
+      if (k.length === 0 || k.length > MAX_WRITE_KEY_BYTES) {
+        return errors.push(`line ${n}: key size must be 1..${MAX_WRITE_KEY_BYTES} bytes`);
+      }
+      decodeKey(k);
+      if (valueSize(decodeValue(o.v)) > MAX_VALUE_BYTES) {
+        return errors.push(`line ${n}: value too large (max ${MAX_VALUE_BYTES} bytes)`);
+      }
+    } catch {
+      return errors.push(`line ${n}: invalid key or value encoding`);
     }
     out.push(line);
   });
@@ -84,8 +100,12 @@ export async function importFile(
 ): Promise<number> {
   const log = opts.log ?? ((m) => console.error(m));
   const base = checkUrl(opts.url);
+  const max = opts.batch ?? MAX_LINES;
+  if (!Number.isInteger(max) || max < 1 || max > MAX_LINES) {
+    throw new Error(`--batch must be an integer 1..${MAX_LINES}`);
+  }
+  // shortcut: reads the whole export into memory (~3x file size); stream lines if exports > ~1 GB
   const lines = validateNdjson(await Deno.readTextFile(file));
-  const max = Math.min(opts.batch ?? MAX_LINES, MAX_LINES);
   const parts = batches(lines, max);
   if (opts.dryRun) {
     log(`dry run: ${lines.length} entries valid, ${parts.length} batches`);

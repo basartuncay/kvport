@@ -77,3 +77,14 @@ it("DO errors keep their class in the client", async () => {
   await expect(kv.atomic().sum(["n"], 1n).commit()).rejects.toBeInstanceOf(TypeError);
   expect(() => kv.watch()).toThrow(/not supported/);
 });
+
+it("expireIn far past the alarm limit (year 2189) writes and does not throw", async () => {
+  const { kv, stub } = fresh();
+  const r = await kv.set(["long"], "v", { expireIn: 6e12 });
+  expect(r.ok).toBe(true);
+  expect((await kv.get(["long"])).value).toBe("v");
+  const alarm = await runInDurableObject(stub, (_i, s) => s.storage.getAlarm());
+  expect(alarm).toBe(Date.UTC(2189, 0, 1));
+  expect(await runDurableObjectAlarm(stub)).toBe(true); // sweep keeps the row and reschedules at the cap
+  expect((await kv.get(["long"])).value).toBe("v");
+});

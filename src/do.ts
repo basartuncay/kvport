@@ -7,6 +7,8 @@ import type { Check, CommitResult, ListRow, Mutation, Row } from "./client.ts";
 
 const SWEEP_BATCH = 1000;
 const IMPORT_MAX = 500;
+// workerd's setAlarm rejects dates after year 2189; later expiries get an early sweep that reschedules.
+const ALARM_MAX = Date.UTC(2189, 0, 1);
 const LIVE = "(expires IS NULL OR expires > ?)";
 
 export const stamp = (n: number) => n.toString(16).padStart(20, "0");
@@ -123,6 +125,7 @@ export class KvPortDO extends DurableObject {
 
   private async scheduleSweep(at: number) {
     const cur = await this.ctx.storage.getAlarm();
+    at = Math.min(at, ALARM_MAX);
     if (cur === null || cur > at) await this.ctx.storage.setAlarm(at);
   }
 
@@ -134,7 +137,7 @@ export class KvPortDO extends DurableObject {
       SWEEP_BATCH,
     );
     const next = this.sql.exec<{ e: number | null }>("SELECT MIN(expires) AS e FROM kv").one().e;
-    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, now));
+    if (next !== null) await this.ctx.storage.setAlarm(Math.min(Math.max(next, now), ALARM_MAX));
   }
 
   /** Upsert of exported entries; one versionstamp per batch, all-or-nothing. */

@@ -4,10 +4,12 @@ import { importFile } from "../cli/import.ts";
 import { verify } from "../cli/verify.ts";
 import { digestFile } from "../cli/digest.ts";
 import { decodeKey, encodeKey, type KvKey } from "../src/codec/key.ts";
-import { decodeValue } from "../src/codec/value.ts";
+import { decodeValue, encodeValue } from "../src/codec/value.ts";
 
 const TOKEN = "s3cret-token-xyz";
 const noop = () => {};
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const OK = JSON.stringify({ k: b64(encodeKey(["a"])), v: encodeValue("ok") });
 
 async function makeSource(dir: string, n = 0): Promise<string> {
   const path = `${dir}/src.kv`;
@@ -164,7 +166,16 @@ Deno.test("import: invalid line reports line number, nothing sent; dry-run and u
     const bad = `${dir}/bad.ndjson`;
     await Deno.writeTextFile(
       bad,
-      '{"kvport":1,"exportedAt":"x","source":"s"}\n{"k":"AAAA","v":"ok"}\n{"k":"!!!","v":"x"}\n{"k":"AAAA","v":5}\n',
+      [
+        '{"kvport":1,"exportedAt":"x","source":"s"}',
+        OK,
+        '{"k":"!!!","v":"x"}',
+        JSON.stringify({ k: b64(encodeKey(["a"])), v: 5 }),
+        JSON.stringify({ k: b64(encodeKey(["a"])), v: "garbage" }), // decodeValue fails
+        JSON.stringify({ k: "AAAA", v: encodeValue(1) }), // not a valid key encoding
+        JSON.stringify({ k: b64(encodeKey(["k".repeat(2100)])), v: encodeValue(1) }),
+        JSON.stringify({ k: b64(encodeKey(["a"])), v: JSON.stringify(["a", ...Array(9000).fill(0.5)]) }),
+      ].join("\n") + "\n",
     );
     const f = stubFetch(() => Response.json({}));
     try {
@@ -174,10 +185,9 @@ Deno.test("import: invalid line reports line number, nothing sent; dry-run and u
         log: noop,
       })
         .catch((e) => e);
-      strictEqual(
-        /line 3/.test(err.message) && /line 4/.test(err.message),
-        true,
-      );
+      for (const n of [3, 4, 5, 6, 7, 8]) strictEqual(new RegExp(`line ${n}:`).test(err.message), true, `line ${n}`);
+      strictEqual(/line 2:/.test(err.message), false);
+      strictEqual(/line 7: key size/.test(err.message) && /line 8: value too large/.test(err.message), true);
       strictEqual(f.calls.length, 0);
       const http = await importFile(bad, {
         url: "http://evil.example.com/",
@@ -194,7 +204,11 @@ Deno.test("import: invalid line reports line number, nothing sent; dry-run and u
       f.restore();
     }
     const good = `${dir}/good.ndjson`;
-    await Deno.writeTextFile(good, '{"k":"AAAA","v":"ok"}\n');
+    await Deno.writeTextFile(good, OK + "\n");
+    for (const batch of [0, 501, 1.5, NaN]) {
+      const e = await importFile(good, { url: "https://w.example.com/", dryRun: true, batch, log: noop }).catch((e) => e);
+      strictEqual(/--batch must be an integer 1..500/.test(e.message), true, String(batch));
+    }
     strictEqual(
       await importFile(good, {
         url: "https://w.example.com/",
@@ -251,7 +265,7 @@ Deno.test("export file is private (0600)", async () => {
 Deno.test("import refuses redirects (data must not follow to another origin)", async () => {
   const dir = await Deno.makeTempDir();
   const f = `${dir}/in.ndjson`;
-  await Deno.writeTextFile(f, `{"kvport":1}\n{"k":"AmEA","v":"[\\"n\\",1]"}\n`);
+  await Deno.writeTextFile(f, `{"kvport":1}\n${OK}\n`);
   const orig = globalThis.fetch;
   let redirectOpt: unknown;
   globalThis.fetch = ((_u: unknown, init?: RequestInit) => {
@@ -259,9 +273,10 @@ Deno.test("import refuses redirects (data must not follow to another origin)", a
     return Promise.resolve(new Response("{}", { status: 200 }));
   }) as typeof fetch;
   try {
-    await importFile(f, { url: "http://localhost:1/", token: "t".repeat(40), log: () => {} } as never);
-  } catch { /* value validity is not the point here */ }
-  globalThis.fetch = orig;
+    await importFile(f, { url: "http://localhost:1/", token: "t".repeat(40), log: () => {} });
+  } finally {
+    globalThis.fetch = orig;
+  }
   strictEqual(redirectOpt, "error");
   await Deno.remove(dir, { recursive: true });
 });

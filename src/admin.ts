@@ -1,5 +1,5 @@
 import { decodeKey, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
-import { decodeValue } from "./codec/value.ts";
+import { decodeValue, MAX_VALUE_BYTES, valueSize } from "./codec/value.ts";
 import type { KvPortDO } from "./do.ts";
 
 export interface AdminEnv {
@@ -9,8 +9,6 @@ export interface AdminEnv {
 
 const MAX_BODY = 1024 * 1024;
 const MAX_LINES = 500;
-// Encoded value strings are larger than the 64 KiB V8 size (base64 of bytes etc.); 96 KiB chars is a documented cap.
-const MAX_V_CHARS = 96 * 1024;
 const MIN_TOKEN = 32;
 const DB_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -73,13 +71,13 @@ function parseLines(text: string): Parsed | "too-many" {
     if (o.kvport !== undefined) continue;
     if (entries.length >= MAX_LINES) return "too-many";
     if (typeof o.k !== "string" || !B64_RE.test(o.k) || o.k.length % 4 !== 0) return { error: "invalid base64 key", line };
-    if (typeof o.v !== "string" || o.v.length > MAX_V_CHARS) return { error: "invalid value", line };
+    if (typeof o.v !== "string") return { error: "invalid value", line };
     try {
       const bin = atob(o.k);
       const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
       if (bytes.length === 0 || bytes.length > MAX_WRITE_KEY_BYTES) return { error: "invalid key size", line };
       decodeKey(bytes);
-      decodeValue(o.v);
+      if (valueSize(decodeValue(o.v)) > MAX_VALUE_BYTES) return { error: "value too large", line };
       entries.push({ k: bytes.buffer as ArrayBuffer, v: o.v });
     } catch {
       return { error: "invalid key or value encoding", line };
@@ -121,7 +119,10 @@ export async function handleAdmin(req: Request, env: AdminEnv): Promise<Response
   if ("error" in parsed) return json(parsed, 400);
   try {
     return json({ imported: await stub.importBatch(parsed.entries) });
-  } catch {
+  } catch (e) {
+    // validation errors from the DO are the client's fault: 400 so the CLI does not retry them
+    const name = (e as Error)?.name;
+    if (name === "TypeError" || name === "RangeError") return json({ error: (e as Error).message }, 400);
     return json({ error: "internal error" }, 500);
   }
 }

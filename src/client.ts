@@ -82,7 +82,12 @@ function checkExpireIn(expireIn: unknown) {
   if (expireIn !== undefined && !(Number.isSafeInteger(expireIn) && (expireIn as number) >= 0)) {
     throw new TypeError(`expireIn must be a non-negative integer: received ${expireIn}`);
   }
+  // Deno 2.9.8 rejects expiry times past chrono's max UTC millis (year 262142), probed by binary search.
+  if (expireIn !== undefined && Date.now() + (expireIn as number) > MAX_EXPIRES_AT) {
+    throw new TypeError(`Invalid mutation: expireIn is too large: ${expireIn}`);
+  }
 }
+const MAX_EXPIRES_AT = 8_210_266_876_799_999;
 
 const entry = (key: KvKey, r: { v: string; vs: string } | null): KvEntryMaybe =>
   r ? { key, value: decodeValue(r.v), versionstamp: r.vs } : { key, value: null, versionstamp: null };

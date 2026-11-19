@@ -64,7 +64,7 @@ async function main(argv: string[]): Promise<number> {
     const n = await importFile(arg, {
       url: values.url,
       db: values.db,
-      batch: values.batch ? Number(values.batch) : undefined,
+      batch: values.batch === undefined ? undefined : Number(values.batch),
       dryRun: values["dry-run"],
       token,
     });

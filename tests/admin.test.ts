@@ -95,3 +95,30 @@ it("valid import matches the digest algorithm and is readable via openKv", async
   expect((await kv.get([10n, "x"])).value).toBe("big");
   expect((await digest("?db=b")).count).toBe(0);
 });
+
+it("a value near the 64 KiB limit with a long JSON encoding imports (7000 random doubles)", async () => {
+  const doubles = Array.from({ length: 7000 }, () => Math.random() * 1e300);
+  const l = { k: b64(encodeKey(["d"])), v: encodeValue(doubles) };
+  expect(l.v.length).toBeGreaterThan(96 * 1024);
+  const res = await post(JSON.stringify(l) + "\n", "?db=dbl");
+  expect(await res.json()).toEqual({ imported: 1 });
+  expect(await digest("?db=dbl")).toEqual({ count: 1, sha256: await hex(l.k + "\t" + l.v + "\n") });
+  expect((await openKv(env.KVPORT, "dbl").get(["d"])).value).toEqual(doubles);
+
+  const big = JSON.stringify(["a", ...Array(9000).fill(0.5)]); // encodeValue refuses this, so build it by hand
+  const tooBig = await post(line(["x"], "pad") + "\n" + JSON.stringify({ k: l.k, v: big }) + "\n", "?db=dbl2");
+  expect(tooBig.status).toBe(400);
+  expect(await tooBig.json()).toEqual({ error: "value too large", line: 2 });
+  expect((await digest("?db=dbl2")).count).toBe(0);
+});
+
+it("DO validation errors map to 400 (no CLI retry), other failures to 500", async () => {
+  const withDo = (err: Error) => ({
+    KVPORT_ADMIN_TOKEN: TOKEN,
+    KVPORT: { idFromName: () => "id", get: () => ({ importBatch: () => Promise.reject(err) }) },
+  });
+  const req = { method: "POST", body: line(["a"], 1) };
+  expect((await call("/__kvport/import", req, TOKEN, withDo(new TypeError("Invalid import value size")))).status).toBe(400);
+  expect((await call("/__kvport/import", req, TOKEN, withDo(new RangeError("r")))).status).toBe(400);
+  expect((await call("/__kvport/import", req, TOKEN, withDo(new Error("disk")))).status).toBe(500);
+});
