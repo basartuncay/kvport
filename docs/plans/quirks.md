@@ -1,0 +1,25 @@
+# Toolchain quirks (from P0 canary)
+
+1. Node 24: prefix every command with `export PATH=~/.nvm/versions/node/v24.22.2/bin:$PATH`.
+2. After a fresh `npm install`: `npm install-scripts approve workerd esbuild` (npm blocks postinstall by default).
+3. `compatibility_date` max 2026-08-22 for the bundled workerd (wrangler.jsonc uses 2026-08-20).
+4. vitest config: `cloudflareTest({ wrangler: { configPath } })` plugin from `@cloudflare/vitest-pool-workers` 0.23.0 (vitest 4.1.12).
+5. Workerd tests: `import { env } from "cloudflare:test"`; relative imports with `.ts` extensions; shared files (`src/client.ts`, `src/codec/*`, `tests/conformance/*`) must use no Deno or node APIs.
+6. `src/do.ts` imports `cloudflare:workers` → Deno cannot load it.
+7. Deno picks up `*.test.ts` → workerd-only test files must be excluded in `deno.json`; Deno-only tests use `_test.ts`.
+8. Keys go to the DO as `ArrayBuffer` over RPC (SQL BLOB accepts ArrayBuffer).
+9. Run: `deno test -A --unstable-kv tests/` (oracle + Deno-side unit tests) and `npx vitest run` (workerd).
+
+# Oracle facts (Deno 2.9.8, probed by P1/P3)
+- getMany max 10 keys (11 → TypeError). Atomic: max 1000 mutations, 100 checks (→ TypeError).
+- Key: write max 2048 encoded bytes; read max 2049 (key+1); `[]` key on write → TypeError "key cannot be empty". Value max 65536 (V8-serialized size; `valueSize()` estimates).
+- list errors: bad selector / start>end / start outside prefix / bad cursor / batchSize>1000 → TypeError; limit<=0 → Error. Cursor "" for empty results.
+- sum on non-KvU64 → TypeError at commit; negative operand → RangeError; sum wraps mod 2^64; min/max on missing key store the operand.
+- Only a top-level KvU64 stays KvU64. expireIn on `:memory:` is lazy (no guaranteed deletion time).
+
+# Wire formats (fixed; P2, P4, P6 must match)
+- Export NDJSON line: `{"k":"<base64 of encodeKey(key)>","v":"<encodeValue(value) string>"}` — versionstamps and TTLs are NOT carried (Deno does not expose TTL; new versionstamps are assigned on import).
+- First line is a header: `{"kvport":1,"exportedAt":"<ISO>","source":"<redacted url or path>"}` (never include tokens).
+- Digest: iterate entries in key order; SHA-256 over concatenation of `k_base64 + "\t" + v + "\n"`; result `{count, sha256}` (hex). Same on both sides.
+- DO RPC (P2): `importBatch(entries: {k: ArrayBuffer, v: string}[]): Promise<number>` (upsert, new versionstamp per batch, all-or-nothing per batch, max 500 entries) and `digest(): Promise<{count: number, sha256: string}>` (skips expired entries).
+- HTTP admin (P6): `POST /__kvport/import?db=<name>` body = NDJSON lines (no header), `Authorization: Bearer <KVPORT_ADMIN_TOKEN>`, ≤ 1 MiB and ≤ 500 lines per request → `{"imported": n}`; `GET /__kvport/digest?db=<name>` → `{count, sha256}`. 404 if the secret is unset; 401 wrong token; 413 too big.
