@@ -27,8 +27,9 @@ Copy `examples/worker/` as a starting point. It needs the binding and the SQLite
 Set the admin secret (at least 32 characters; shorter and the admin routes stay at 404):
 
 ```sh
-openssl rand -hex 32 | npx wrangler secret put KVPORT_ADMIN_TOKEN
+export KVPORT_ADMIN_TOKEN="$(openssl rand -hex 32)"   # keep it in this shell only; the CLI reads it from here
 npx wrangler deploy
+printf %s "$KVPORT_ADMIN_TOKEN" | npx wrangler secret put KVPORT_ADMIN_TOKEN
 ```
 
 ## 3. Cutover checklist
