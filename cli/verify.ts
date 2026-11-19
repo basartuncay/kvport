@@ -25,6 +25,7 @@ export async function verify(file: string, opts: VerifyOpts): Promise<number> {
     u.searchParams.set("db", opts.db ?? "default");
     const res = await fetch(u, {
       headers: { Authorization: `Bearer ${opts.token}` },
+      redirect: "error",
     });
     if (!res.ok) {
       await res.body?.cancel();

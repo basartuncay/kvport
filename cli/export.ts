@@ -16,7 +16,7 @@ export async function exportKv(
   const log = opts.log ?? ((m) => console.error(m));
   const tmp = opts.out ? opts.out + ".tmp" : undefined;
   const file = tmp
-    ? await Deno.open(tmp, { write: true, create: true, truncate: true })
+    ? await Deno.open(tmp, { write: true, create: true, truncate: true, mode: 0o600 })
     : undefined;
   const writer = (file ?? Deno.stdout).writable.getWriter();
   const enc = new TextEncoder();

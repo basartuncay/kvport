@@ -236,3 +236,32 @@ Deno.test("verify: equal vs mismatch (remote digest and --source)", async () => 
     strictEqual(out.join("\n").includes(TOKEN), false);
   });
 });
+
+Deno.test("export file is private (0600)", async () => {
+  const dir = await Deno.makeTempDir();
+  const src = `${dir}/src.kv`;
+  const kv = await Deno.openKv(src);
+  await kv.set(["a"], 1);
+  kv.close();
+  await exportKv(src, { out: `${dir}/o.ndjson`, log: () => {} });
+  strictEqual((await Deno.stat(`${dir}/o.ndjson`)).mode! & 0o777, 0o600);
+  await Deno.remove(dir, { recursive: true });
+});
+
+Deno.test("import refuses redirects (data must not follow to another origin)", async () => {
+  const dir = await Deno.makeTempDir();
+  const f = `${dir}/in.ndjson`;
+  await Deno.writeTextFile(f, `{"kvport":1}\n{"k":"AmEA","v":"[\\"n\\",1]"}\n`);
+  const orig = globalThis.fetch;
+  let redirectOpt: unknown;
+  globalThis.fetch = ((_u: unknown, init?: RequestInit) => {
+    redirectOpt = init?.redirect;
+    return Promise.resolve(new Response("{}", { status: 200 }));
+  }) as typeof fetch;
+  try {
+    await importFile(f, { url: "http://localhost:1/", token: "t".repeat(40), log: () => {} } as never);
+  } catch { /* value validity is not the point here */ }
+  globalThis.fetch = orig;
+  strictEqual(redirectOpt, "error");
+  await Deno.remove(dir, { recursive: true });
+});

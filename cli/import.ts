@@ -108,6 +108,7 @@ export async function importFile(
             Authorization: `Bearer ${opts.token}`,
           },
           body,
+          redirect: "error", // a redirect would send the data to another origin
         });
         await res.body?.cancel();
         status = res.status;
