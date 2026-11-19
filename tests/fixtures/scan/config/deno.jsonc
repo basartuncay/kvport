@@ -1,0 +1,6 @@
+{
+  "unstable": [
+    "cron",
+    "kv"
+  ]
+}

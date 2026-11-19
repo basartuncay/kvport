@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { type Report, scan } from "../cli/scan.ts";
+
+const FIXTURES = `${import.meta.dirname}/fixtures/scan`;
+const CLI = `${import.meta.dirname}/../cli/scan.ts`;
+
+// Hand-checked against tests/fixtures/scan. Format: file:line feature status.
+const EXPECTED = [
+  "app/atomic.ts:2 atomic supported",
+  "app/atomic.ts:3 check supported",
+  "app/atomic.ts:4 sum/min/max supported",
+  "app/atomic.ts:6 sum/min/max supported",
+  "app/atomic.ts:7 sum/min/max supported",
+  "app/cron.ts:1 Deno.cron gap",
+  "app/main.ts:1 Deno.openKv needs-change",
+  "app/main.ts:2 expireIn supported",
+  "app/main.ts:3 KvU64 supported",
+  "app/main.ts:4 list supported",
+  "app/main.ts:5 getMany supported",
+  "app/options.ts:1 consistency supported (always strong)",
+  "app/queue.ts:1 queue gap",
+  "app/queue.ts:2 queue gap",
+  "app/run.ts:1 unstable-kv info",
+  "app/watch.ts:1 watch gap",
+  "config/deno.json:2 unstable-kv info",
+  "config/deno.jsonc:2 unstable-kv info",
+];
+
+function keys(report: Report): string[] {
+  return report.findings.map((f) =>
+    `${f.file}:${f.line} ${f.feature} ${f.status}`
+  );
+}
+
+async function runCli(args: string[]) {
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ["run", "--allow-read", CLI, ...args],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  return {
+    code: out.code,
+    stdout: new TextDecoder().decode(out.stdout),
+    stderr: new TextDecoder().decode(out.stderr),
+  };
+}
+
+async function withTempDir(fn: (dir: string) => Promise<void>) {
+  const dir = await Deno.makeTempDir({ prefix: "kvport-scan-" });
+  try {
+    await fn(dir);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+Deno.test("reports every fixture feature with its expected status", async () => {
+  const report = await scan(FIXTURES);
+  assert.deepEqual(keys(report), EXPECTED);
+});
+
+Deno.test("counts files and findings per status", async () => {
+  const report = await scan(FIXTURES);
+  // 10 scanned: 8 under app/ plus 2 config files. node_modules, dist and docs/*.md are not counted.
+  assert.equal(report.files_scanned, 10);
+  assert.deepEqual(report.summary, {
+    supported: 10,
+    gap: 4,
+    needs_change: 1,
+    info: 3,
+  });
+});
+
+Deno.test("skips node_modules, dist and non-source files", async () => {
+  const report = await scan(FIXTURES);
+  const skipped = report.findings.filter((f) =>
+    /^(node_modules|dist|docs)\//.test(f.file)
+  );
+  assert.deepEqual(skipped, []);
+});
+
+Deno.test("a file without KV usage is scanned and yields no findings", async () => {
+  const report = await scan(FIXTURES);
+  assert.equal(report.findings.some((f) => f.file === "app/none.ts"), false);
+
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(
+      `${dir}/plain.ts`,
+      "export const x = Math.min(1, 2);\n",
+    );
+    const clean = await scan(dir);
+    assert.equal(clean.files_scanned, 1);
+    assert.deepEqual(clean.findings, []);
+    assert.deepEqual(clean.summary, {
+      supported: 0,
+      gap: 0,
+      needs_change: 0,
+      info: 0,
+    });
+  });
+});
+
+Deno.test("skips files over 2 MB and symlinks", async () => {
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(
+      `${dir}/ok.ts`,
+      "const kv = await Deno.openKv();\n",
+    );
+    await Deno.writeTextFile(
+      `${dir}/big.ts`,
+      "Deno.openKv();\n" + " ".repeat(2 * 1024 * 1024),
+    );
+    await Deno.symlink(`${dir}/ok.ts`, `${dir}/link.ts`);
+    const report = await scan(dir);
+    assert.equal(report.files_scanned, 1);
+    assert.deepEqual(keys(report), ["ok.ts:1 Deno.openKv needs-change"]);
+  });
+});
+
+Deno.test("missing root is rejected", async () => {
+  await assert.rejects(
+    scan(`${FIXTURES}/does-not-exist`),
+    Deno.errors.NotFound,
+  );
+});
+
+Deno.test("--json output parses and matches the report", async () => {
+  const report = await scan(FIXTURES);
+  const res = await runCli([FIXTURES, "--json"]);
+  assert.equal(res.code, 0);
+  const parsed = JSON.parse(res.stdout) as Report;
+  assert.equal(parsed.files_scanned, report.files_scanned);
+  assert.deepEqual(parsed.summary, report.summary);
+  assert.deepEqual(keys(parsed), EXPECTED);
+});
+
+Deno.test("default output is Markdown with a summary table and gaps first", async () => {
+  const res = await runCli([FIXTURES]);
+  assert.equal(res.code, 0);
+  assert.match(res.stdout, /\| gap \| 4 \|/);
+  assert.match(res.stdout, /## gap\n/);
+  assert.ok(res.stdout.indexOf("## gap") < res.stdout.indexOf("## supported"));
+  assert.match(res.stdout, /`app\/queue\.ts:1`/);
+});
+
+Deno.test("bad arguments exit 2", async () => {
+  assert.equal((await runCli([])).code, 2);
+  assert.equal((await runCli([FIXTURES, "--bogus"])).code, 2);
+  assert.equal((await runCli([FIXTURES, "extra"])).code, 2);
+});
+
+Deno.test("a missing directory exits 2 with a message", async () => {
+  const res = await runCli([`${FIXTURES}/nope`]);
+  assert.equal(res.code, 2);
+  assert.match(res.stderr, /scan failed/);
+});
