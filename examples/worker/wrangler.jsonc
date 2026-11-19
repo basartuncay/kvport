@@ -1,0 +1,7 @@
+{
+  "name": "kvport-example",
+  "main": "index.ts",
+  "compatibility_date": "2026-08-20",
+  "durable_objects": { "bindings": [{ "name": "KVPORT", "class_name": "KvPortDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KvPortDO"] }]
+}
