@@ -154,3 +154,10 @@ Deno.test("a missing directory exits 2 with a message", async () => {
   assert.equal(res.code, 2);
   assert.match(res.stderr, /scan failed/);
 });
+
+Deno.test("markdown puts a STOP banner first when gaps exist", async () => {
+  const { scan, toMarkdown } = await import("../cli/scan.ts");
+  const md = toMarkdown(await scan(new URL("./fixtures/scan", import.meta.url).pathname));
+  const i = md.indexOf("STOP:");
+  if (i < 0 || i > md.indexOf("| Status |")) throw new Error("banner missing or not before the table");
+});

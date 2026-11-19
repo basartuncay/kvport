@@ -201,6 +201,13 @@ export function toMarkdown(report: Report): string {
     "",
     `Files scanned: ${report.files_scanned}`,
     "",
+    ...(s.gap > 0
+      ? [
+        `> **STOP: ${s.gap} use(s) of features kvport does not support (queues, watch or cron).** ` +
+        "Rewrite these before migrating. Also check your database size: one Durable Object holds at most 10 GB (Workers Paid) or 1 GB (Free).",
+        "",
+      ]
+      : []),
     "| Status | Count |",
     "| --- | ---: |",
     `| gap | ${s.gap} |`,

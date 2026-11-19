@@ -18,5 +18,8 @@
     "workerd@1.20261118.1": true,
     "esbuild@0.28.1": true,
     "esbuild@0.28.2": true
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }
