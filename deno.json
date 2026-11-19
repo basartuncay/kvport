@@ -1,0 +1,5 @@
+{
+  "unstable": ["kv"],
+  "compilerOptions": { "lib": ["deno.window", "deno.unstable"] },
+  "exclude": ["tests/workerd.test.ts", "node_modules", ".wrangler"]
+}
