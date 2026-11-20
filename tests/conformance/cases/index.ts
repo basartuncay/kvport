@@ -8,5 +8,6 @@ import { versionstamp } from "./versionstamp.ts";
 import { expire } from "./expire.ts";
 import { values } from "./values.ts";
 import { limits } from "./limits.ts";
+import { queue } from "./queue.ts";
 
-export const cases: Case[] = [basic, ...crud, ...getmany, ...list, ...atomic, ...versionstamp, ...expire, ...values, ...limits];
+export const cases: Case[] = [basic, ...crud, ...getmany, ...list, ...atomic, ...versionstamp, ...expire, ...values, ...limits, ...queue];

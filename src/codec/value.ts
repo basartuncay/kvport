@@ -301,6 +301,20 @@ export function encodeValue(v: unknown): string {
   return JSON.stringify(json);
 }
 
+/** Deno: "enqueue payload too large (max 65536 bytes)". */
+export const MAX_QUEUE_PAYLOAD_BYTES = MAX_VALUE_BYTES;
+
+/**
+ * Queue payloads: Deno V8-serialises them with no top-level shortcuts, so the size counts V8
+ * overhead for a Uint8Array and a KvU64 arrives as a plain `{ value }` object. Throws clone
+ * errors; the size limit is checked by the caller at commit time, as in Deno.
+ */
+export function encodeQueueValue(v: unknown): { v: string; size: number } {
+  const e = new Encoder();
+  const json = e.enc(v);
+  return { v: JSON.stringify(json), size: e.size };
+}
+
 function bad(): never {
   throw new TypeError("Invalid encoded value");
 }

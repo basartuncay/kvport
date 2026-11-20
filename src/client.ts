@@ -1,7 +1,7 @@
 // Deno.Kv-compatible client over a KvPortDO stub. Validation mirrors Deno 2.9.8 (messages and
 // sync-vs-async throwing probed against Deno.openKv(":memory:")).
 import { compareBytes, decodeKey, encodeKey, type KvKey, MAX_READ_KEY_BYTES, MAX_WRITE_KEY_BYTES, prefixRange } from "./codec/key.ts";
-import { decodeValue, encodeValue, valueSize } from "./codec/value.ts";
+import { decodeValue, encodeQueueValue, encodeValue, MAX_QUEUE_PAYLOAD_BYTES, valueSize } from "./codec/value.ts";
 import { isKvU64, KvU64 } from "./codec/kvu64.ts";
 
 export type { KvKey, KvKeyPart } from "./codec/key.ts";
@@ -16,6 +16,8 @@ export type Mutation = {
   v?: string;
   expireIn?: number;
 };
+/** Queue message as sent to the DO; `backoff: null` means Deno's default schedule. */
+export type Enqueue = { v: string; delay: number; backoff: number[] | null; kiu: ArrayBuffer[] };
 /** Errors travel as data: RPC does not promise to keep the error class. */
 export type CommitResult =
   | { ok: false }
@@ -49,7 +51,7 @@ export type KvMutation =
 export interface KvPortStub {
   getMany(keys: ArrayBuffer[]): Promise<(Row | null)[]>;
   list(start: ArrayBuffer, end: ArrayBuffer, reverse: boolean, limit: number): Promise<{ rows: ListRow[]; more: boolean }>;
-  commit(checks: Check[], mutations: Mutation[]): Promise<CommitResult>;
+  commit(checks: Check[], mutations: Mutation[], enqueues?: Enqueue[]): Promise<CommitResult>;
 }
 type Namespace = { idFromName(name: string): unknown; get(id: never): unknown };
 
@@ -88,6 +90,41 @@ function checkExpireIn(expireIn: unknown) {
   }
 }
 const MAX_EXPIRES_AT = 8_210_266_876_799_999;
+
+// Queue limits: Deno 2.9.8 ext/kv/01_db.ts (messages copied); MAX_UNDELIVERED_KEYS is kvport's own.
+export const MAX_QUEUE_DELAY = 30 * 24 * 60 * 60 * 1000;
+export const MAX_BACKOFF_INTERVALS = 5;
+export const MAX_BACKOFF_INTERVAL = 60 * 60 * 1000;
+export const MAX_UNDELIVERED_KEYS = 100;
+
+export type EnqueueOptions = { delay?: number; keysIfUndelivered?: KvKey[]; backoffSchedule?: number[] };
+
+function checkEnqueueOptions(opts: EnqueueOptions | undefined) {
+  const delay = opts?.delay;
+  if (delay !== undefined) {
+    if (delay < 0) throw new TypeError(`Delay must be >= 0: received ${delay}`);
+    if (delay > MAX_QUEUE_DELAY) throw new TypeError(`Delay cannot be greater than 30 days: received ${delay}`);
+    if (Number.isNaN(delay)) throw new TypeError("Delay cannot be NaN");
+    if (typeof delay !== "number") throw new TypeError("Invalid delay: expected a number");
+  }
+  const bo = opts?.backoffSchedule;
+  if (bo !== undefined) {
+    if (!Array.isArray(bo)) throw new TypeError("Invalid backoffSchedule: expected an array");
+    if (bo.length > MAX_BACKOFF_INTERVALS) {
+      throw new TypeError(`Invalid backoffSchedule, max ${MAX_BACKOFF_INTERVALS} intervals allowed`);
+    }
+    bo.forEach((x, i) => {
+      if (typeof x !== "number" || !(x >= 0 && x <= MAX_BACKOFF_INTERVAL)) {
+        throw new TypeError(`Invalid backoffSchedule, interval at index ${i} is invalid`);
+      }
+    });
+  }
+  const kiu = opts?.keysIfUndelivered;
+  if (kiu !== undefined && !Array.isArray(kiu)) throw new TypeError("Invalid keysIfUndelivered: expected an array of keys");
+  if (kiu && kiu.length > MAX_UNDELIVERED_KEYS) {
+    throw new TypeError(`Too many keysIfUndelivered (max ${MAX_UNDELIVERED_KEYS})`);
+  }
+}
 
 const entry = (key: KvKey, r: { v: string; vs: string } | null): KvEntryMaybe =>
   r ? { key, value: decodeValue(r.v), versionstamp: r.vs } : { key, value: null, versionstamp: null };
@@ -222,6 +259,7 @@ export class AtomicOperation {
   #stub: KvPortStub;
   #checks: AtomicCheck[] = [];
   #muts: { type: Mutation["type"]; key: KvKey; v?: string; expireIn?: number; size: number }[] = [];
+  #enqs: { v: string; size: number; delay: number; backoff: number[] | null; kiu: KvKey[] }[] = [];
 
   constructor(stub: KvPortStub) {
     this.#stub = stub;
@@ -282,13 +320,23 @@ export class AtomicOperation {
     return this.mutate({ type: "max", key, value: new KvU64(n) });
   }
 
-  enqueue(): never {
-    throw unsupported("enqueue");
+  /** Validation and clone errors throw here (synchronously, as in Deno); size and key errors at commit. */
+  enqueue(value: unknown, options?: EnqueueOptions): this {
+    checkEnqueueOptions(options);
+    const { v, size } = encodeQueueValue(value);
+    this.#enqs.push({
+      v,
+      size,
+      delay: Math.floor(options?.delay ?? 0),
+      backoff: options?.backoffSchedule?.map(Math.floor) ?? null,
+      kiu: [...(options?.keysIfUndelivered ?? [])],
+    });
+    return this;
   }
 
   async commit(): Promise<KvCommitResult | KvCommitError> {
     if (this.#checks.length > MAX_CHECKS) throw new TypeError(`Too many checks (max ${MAX_CHECKS})`);
-    if (this.#muts.length > MAX_MUTATIONS) throw new TypeError(`Too many mutations (max ${MAX_MUTATIONS})`);
+    if (this.#muts.length + this.#enqs.length > MAX_MUTATIONS) throw new TypeError(`Too many mutations (max ${MAX_MUTATIONS})`);
     let keyBytes = 0, total = 0;
     const checks: Check[] = this.#checks.map((c) => {
       const k = writeKey(c.key);
@@ -301,9 +349,20 @@ export class AtomicOperation {
       total += k.length + m.size;
       return { type: m.type, k: buf(k), v: m.v, expireIn: m.expireIn };
     });
+    const enqs: Enqueue[] = this.#enqs.map((e) => {
+      if (e.size > MAX_QUEUE_PAYLOAD_BYTES) throw new TypeError(`enqueue payload too large (max ${MAX_QUEUE_PAYLOAD_BYTES} bytes)`);
+      total += e.size + 4 * (e.backoff?.length ?? 0);
+      // kvport: undelivered keys are validated and counted as write keys (Deno writes them unchecked)
+      const kiu = e.kiu.map((key) => {
+        const k = writeKey(key);
+        keyBytes += k.length;
+        return buf(k);
+      });
+      return { v: e.v, delay: e.delay, backoff: e.backoff, kiu };
+    });
     if (total > MAX_TOTAL_MUTATION_BYTES) throw new TypeError(`Total mutation size too large (max ${MAX_TOTAL_MUTATION_BYTES} bytes)`);
     if (keyBytes > MAX_TOTAL_KEY_BYTES) throw new TypeError(`Total key size too large (max ${MAX_TOTAL_KEY_BYTES} bytes)`);
-    const r = await this.#stub.commit(checks, muts);
+    const r = await this.#stub.commit(checks, muts, enqs);
     if ("error" in r) throw new (ERRORS[r.error.name] ?? Error)(r.error.message);
     return r;
   }
@@ -350,12 +409,14 @@ export class KvPort {
     return new AtomicOperation(this.#stub);
   }
 
-  enqueue(): never {
-    throw unsupported("enqueue");
+  /** Same as Deno: `{ ok: true, versionstamp }`; delivery goes to `onQueue` in your KvPortDO subclass. */
+  async enqueue(value: unknown, options?: EnqueueOptions): Promise<KvCommitResult> {
+    return (await this.atomic().enqueue(value, options).commit()) as KvCommitResult;
   }
 
-  listenQueue(): never {
-    throw unsupported("listenQueue");
+  /** Workers have no long-lived listener: override `onQueue(value, kv)` in a KvPortDO subclass instead. */
+  listenQueue(_handler?: unknown): never {
+    throw new Error("kvport: listenQueue is not available in a Worker; override onQueue(value, kv) in a KvPortDO subclass (see COMPAT.md)");
   }
 
   watch(): never {

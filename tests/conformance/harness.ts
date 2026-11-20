@@ -2,6 +2,8 @@
 export type Entry = { key: any[]; value: any; versionstamp: string | null };
 export type Commit = { ok: true; versionstamp: string } | { ok: false };
 
+export type EnqueueOpts = { delay?: number; keysIfUndelivered?: any[][]; backoffSchedule?: number[] };
+
 export interface AtomicLike {
   check(...checks: { key: any[]; versionstamp: string | null }[]): AtomicLike;
   mutate(...m: any[]): AtomicLike;
@@ -10,6 +12,7 @@ export interface AtomicLike {
   sum(key: any[], n: bigint): AtomicLike;
   min(key: any[], n: bigint): AtomicLike;
   max(key: any[], n: bigint): AtomicLike;
+  enqueue(value: unknown, opts?: EnqueueOpts): AtomicLike;
   commit(): Promise<Commit>;
 }
 
@@ -24,6 +27,7 @@ export interface KvLike {
   delete(key: any[]): Promise<void>;
   list(selector: any, opts?: { limit?: number; reverse?: boolean; cursor?: string; batchSize?: number }): ListIter;
   atomic(): AtomicLike;
+  enqueue(value: unknown, opts?: EnqueueOpts): Promise<{ ok: boolean; versionstamp: string }>;
 }
 
 export interface Ctx {

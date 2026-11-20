@@ -1,5 +1,5 @@
 {
   "unstable": ["kv"],
   "compilerOptions": { "lib": ["deno.window", "deno.unstable"] },
-  "exclude": ["tests/workerd.test.ts", "tests/do.test.ts", "tests/admin.test.ts", "node_modules", ".wrangler"]
+  "exclude": ["tests/workerd.test.ts", "tests/do.test.ts", "tests/admin.test.ts", "tests/queue.test.ts", "tests/worker.ts", "node_modules", ".wrangler"]
 }
