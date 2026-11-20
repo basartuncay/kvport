@@ -157,3 +157,91 @@ it("a pending retry for a job that is no longer registered is dropped", async ()
   expect((await row(stub, "gone"))!.retry_at).toBe(null);
   expect(await runInDurableObject(stub, (_i, s) => s.storage.getAlarm())).toBe(null);
 });
+
+const until = async (cond: () => boolean) => {
+  while (!cond()) await new Promise((r) => setTimeout(r, 5));
+};
+/**
+ * Registers a job whose i-th run waits until the test calls `gates[i]()`. Plain flags polled inside the object: a
+ * promise resolved from the test's context would be cross-context I/O in workerd.
+ */
+const gated = (name: string, signal: AbortSignal, gates: (() => void)[]) =>
+  cron.register(name, "* * * * *", { signal }, async () => {
+    let open = false;
+    gates.push(() => void (open = true));
+    await until(() => open);
+  });
+
+it("an overrun run does not release the lease of the run that took over after it expired", async () => {
+  const ac = new AbortController();
+  const n = uid();
+  const gates: (() => void)[] = [];
+  gated(n, ac.signal, gates);
+  const stub = fresh();
+  const r1 = run(stub, n);
+  await until(() => gates.length === 1);
+  await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec("UPDATE cron SET lease = ?", Date.now() - 1));
+  const r2 = run(stub, n);
+  await until(() => gates.length === 2);
+  gates[0]();
+  expect(await r1).toBe("ok");
+  expect(await run(stub, n)).toBe("skipped"); // run 2 still holds its lease
+  gates[1]();
+  expect(await r2).toBe("ok");
+  expect((await row(stub, n))!.lease).toBe(0);
+  ac.abort();
+});
+
+it("a retry made not-due during the retry loop waits for its new backoff", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const ac = new AbortController();
+  const [a, b] = [uid(), uid()];
+  const gates: (() => void)[] = [];
+  gated(a, ac.signal, gates);
+  let bCalls = 0;
+  cron.register(b, "* * * * *", { backoffSchedule: [60_000], signal: ac.signal }, () => {
+    bCalls++;
+    throw new Error("b");
+  });
+  const stub = fresh();
+  await runInDurableObject(stub, (_i, s) => {
+    s.storage.sql.exec("INSERT INTO cron VALUES (?, 0, 0, 0), (?, 0, 1, 0)", a, b);
+  });
+  const alarmDone = runInDurableObject(stub, (inst) => inst.alarm());
+  await until(() => gates.length === 1); // a's retry runs; b's retry is in the loop's list
+  expect(await run(stub, b)).toBe("failed"); // scheduled run: b's next retry is 60 s away
+  gates[0]();
+  await alarmDone;
+  expect(bCalls).toBe(1);
+  expect((await row(stub, b))!.retry_at! - Date.now()).toBeGreaterThan(50_000);
+  ac.abort();
+});
+
+it("cron retries stop at the alarm budget, keep retry_at (also while running) and re-arm the alarm", async () => {
+  const ac = new AbortController();
+  const [a, b] = [uid(), uid()];
+  const gates: (() => void)[] = [];
+  gated(a, ac.signal, gates);
+  let bCalls = 0;
+  cron.register(b, "* * * * *", { signal: ac.signal }, () => void bCalls++);
+  const stub = fresh();
+  await runInDurableObject(stub, (inst, s) => {
+    (inst as unknown as { alarmBudgetMs: number }).alarmBudgetMs = 100;
+    s.storage.sql.exec("INSERT INTO cron VALUES (?, 0, 0, 0), (?, 0, 1, 0)", a, b);
+  });
+  // read b's state in the same event as the alarm: the re-armed alarm cannot fire in between
+  const alarmDone = runInDurableObject(stub, async (inst, s) => {
+    await inst.alarm();
+    return [bCalls, s.storage.sql.exec("SELECT retry_at FROM cron WHERE name = ?", b).one().retry_at];
+  });
+  await until(() => gates.length === 1);
+  const mid = (await row(stub, a))!;
+  expect(mid.retry_at).toBe(mid.lease); // a cut-off retry is picked up again after its lease
+  await new Promise((r) => setTimeout(r, 120));
+  gates[0]();
+  expect(await alarmDone).toEqual([0, 1]); // b was not run and kept its retry_at
+  expect((await row(stub, a))!.retry_at).toBe(null);
+  await until(() => bCalls === 1); // the alarm was re-armed for now and runs b's retry
+  expect((await row(stub, b))!.retry_at).toBe(null);
+  ac.abort();
+});

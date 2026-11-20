@@ -6,23 +6,31 @@ import { collect } from "./scan.ts";
 
 const IMPORT = /(?:import|export)\s[^"';]*?["'](\.{1,2}\/[^"']+)["']|import\s*["'](\.{1,2}\/[^"']+)["']|import\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
 
-/** The entry file and every file it reaches through relative imports, in visit order. */
+/**
+ * The entry file and every file it reaches through relative imports, in visit order. Only files whose real path lies
+ * inside the entry's directory are read: an import or symlink pointing out of the project is not followed.
+ */
 async function reachable(entry: string): Promise<string[]> {
+  const first = await Deno.realPath(entry).catch(() => {
+    throw new Error(`cannot read ${entry}`);
+  });
+  const root = dirname(first) + "/";
   const seen = new Set<string>();
-  const todo = [resolve(entry)];
+  const todo = [first];
   while (todo.length) {
-    const f = todo.shift()!;
-    if (seen.has(f)) continue;
+    let f: string;
     let text: string;
     try {
+      f = await Deno.realPath(todo.shift()!);
+      if (seen.has(f) || !f.startsWith(root)) continue;
       text = await Deno.readTextFile(f);
     } catch {
-      if (f === resolve(entry)) throw new Error(`cannot read ${entry}`);
       continue; // e.g. a bare ".js" import of a ".ts" file that does not exist
     }
     seen.add(f);
     for (const m of text.matchAll(IMPORT)) todo.push(join(dirname(f), m[1] ?? m[2] ?? m[3]));
   }
+  if (!seen.has(first)) throw new Error(`cannot read ${entry}`);
   return [...seen];
 }
 
@@ -34,7 +42,9 @@ export async function extractEntry(entry: string): Promise<CronCall[]> {
     await collect(root, "", files);
     files.sort((a, b) => (a.rel < b.rel ? -1 : 1));
   } else {
-    files = (await reachable(root)).map((abs) => ({ abs, rel: abs.startsWith(dirname(root) + "/") ? abs.slice(dirname(root).length + 1) : abs }));
+    const found = await reachable(root);
+    const dir = dirname(found[0]) + "/";
+    files = found.map((abs) => ({ abs, rel: abs.slice(dir.length) }));
   }
   const calls: CronCall[] = [];
   for (const f of files) calls.push(...extractCrons(f.rel, await Deno.readTextFile(f.abs)));

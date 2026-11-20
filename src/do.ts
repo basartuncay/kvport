@@ -67,7 +67,7 @@ export class KvPortDO extends DurableObject {
     // row count kept separately: COUNT(*) would read (and bill) every queued row on each enqueue
     this.sql.exec("CREATE TABLE IF NOT EXISTS qmeta(id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL)");
     this.sql.exec("INSERT OR IGNORE INTO qmeta(id, n) VALUES (1, 0)");
-    // Deno.cron per job name: lease = end of the running run (0 when idle); retry_at = next retry, attempt = retries done
+    // Deno.cron per job name: lease = end of the running run (0 when idle); retry_at = next retry (lease end while a retry runs), attempt = retries started
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS cron(name TEXT PRIMARY KEY, lease INTEGER NOT NULL, retry_at INTEGER, attempt INTEGER NOT NULL)",
     );
@@ -238,8 +238,10 @@ export class KvPortDO extends DurableObject {
     ).toArray();
     this.notify(swept.map((r) => r.k));
     const handler = this.hasHandler();
-    if (handler) await this.deliverDue(Date.now() + this.alarmBudgetMs * 0.7);
-    await this.retryCrons();
+    // one budget for both; cron retries first, so a steady queue backlog cannot starve them
+    const deadline = Date.now() + this.alarmBudgetMs * 0.7;
+    await this.retryCrons(deadline);
+    if (handler) await this.deliverDue(deadline);
     const e = this.sql.exec<{ e: number | null }>("SELECT MIN(expires) AS e FROM kv").one().e;
     const q = handler ? this.nextQueueTs() : null;
     const c = this.sql.exec<{ c: number | null }>("SELECT MIN(retry_at) AS c FROM cron").one().c;
@@ -252,9 +254,13 @@ export class KvPortDO extends DurableObject {
     return this.runCron(name, false);
   }
 
-  private async retryCrons() {
+  /** Due retries until `deadline`; the rest keep their retry_at, so the alarm re-armed by alarm() runs them next. */
+  private async retryCrons(deadline: number) {
     const due = this.sql.exec<{ name: string }>("SELECT name FROM cron WHERE retry_at <= ? ORDER BY retry_at", Date.now());
-    for (const { name } of due.toArray()) await this.runCron(name, true);
+    for (const { name } of due.toArray()) {
+      if (Date.now() >= deadline) return;
+      await this.runCron(name, true);
+    }
   }
 
   /**
@@ -274,9 +280,20 @@ export class KvPortDO extends DurableObject {
       .exec<{ lease: number; retry_at: number | null; attempt: number }>("SELECT lease, retry_at, attempt FROM cron WHERE name = ?", name)
       .toArray()[0];
     if (row && row.lease > now) return "skipped";
-    if (retry && row?.retry_at == null) return "skipped";
+    // a retry re-checks due-ness: a run during the retry loop may have set a new retry_at with its own backoff
+    if (retry && (row?.retry_at == null || row.retry_at > now)) return "skipped";
     const attempt = retry ? row!.attempt : 0;
-    this.sql.exec("INSERT OR REPLACE INTO cron(name, lease, retry_at, attempt) VALUES (?, ?, NULL, ?)", name, now + CRON_LEASE_MS, attempt);
+    // the lease value is this run's token: only the run that holds it may release it
+    const lease = now + CRON_LEASE_MS;
+    // a retry keeps a retry_at (at its lease end) and counts as started, so a run cut off by a dying isolate is
+    // retried after the lease instead of lost, and repeated deaths stay bounded by the backoff schedule
+    this.sql.exec(
+      "INSERT OR REPLACE INTO cron(name, lease, retry_at, attempt) VALUES (?, ?, ?, ?)",
+      name,
+      lease,
+      retry ? lease : null,
+      retry ? attempt + 1 : 0,
+    );
     let ok = false;
     try {
       await job.handler({ name, env: this.env as Record<string, unknown>, kv: new KvPort(this as unknown as KvPortStub) });
@@ -287,11 +304,17 @@ export class KvPortDO extends DurableObject {
       console.error(`kvport: cron job "${name}" failed (retry ${attempt} of ${job.backoff.length}): ${kind}`);
     }
     if (ok || attempt >= job.backoff.length) {
-      this.sql.exec("UPDATE cron SET lease = 0, retry_at = NULL, attempt = 0 WHERE name = ?", name);
+      this.sql.exec("UPDATE cron SET lease = 0, retry_at = NULL, attempt = 0 WHERE name = ? AND lease = ?", name, lease);
     } else {
       const at = Date.now() + job.backoff[attempt];
-      this.sql.exec("UPDATE cron SET lease = 0, retry_at = ?, attempt = ? WHERE name = ?", at, attempt + 1, name);
-      await this.scheduleSweep(at);
+      const own = this.sql.exec(
+        "UPDATE cron SET lease = 0, retry_at = ?, attempt = ? WHERE name = ? AND lease = ?",
+        at,
+        attempt + 1,
+        name,
+        lease,
+      ).rowsWritten;
+      if (own) await this.scheduleSweep(at);
     }
     return ok ? "ok" : "failed";
   }

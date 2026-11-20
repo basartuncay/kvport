@@ -126,7 +126,9 @@ export function parseCron(input: string): { cron: string; warnings: string[] } {
   const cron = f.join(" ");
   const warnings: string[] = [];
   for (const w of wraps) {
-    warnings.push(`${cron}: wraparound range '${w}' (Deno also matches the value just before its start; Cloudflare's handling is not documented)`);
+    // Deno's unstepped wraparound adds the value before the start; a stepped one starts at the literal start (cron.rs stepped_bits)
+    const deno = w.includes("/") ? "" : "Deno also matches the value just before its start; ";
+    warnings.push(`${cron}: wraparound range '${w}' (${deno}Cloudflare's handling is not documented)`);
   }
   if (f[2] !== "*" && f[4] !== "*") {
     warnings.push(`${cron}: day-of-month and day-of-week are both set (Deno runs when either matches; Cloudflare does not document this case)`);

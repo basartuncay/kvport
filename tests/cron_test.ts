@@ -97,7 +97,11 @@ Deno.test("object forms, names and backoff: same verdict and message as Deno.cro
 
 Deno.test("parseCron normalises whitespace and warns where Cloudflare may differ", () => {
   assert.deepEqual(parseCron("0  9\t* * *"), { cron: "0 9 * * *", warnings: [] });
-  assert.match(parseCron("0 9 * * SAT-SUN").warnings[0], /wraparound range 'SAT-SUN'/);
+  assert.match(parseCron("0 9 * * SAT-SUN").warnings[0], /wraparound range 'SAT-SUN' \(Deno also matches the value just before/);
+  // stepped wraparound: Deno starts at the literal start value, so no extra value is claimed
+  assert.deepEqual(parseCron("50-10/5 * * * *").warnings, [
+    "50-10/5 * * * *: wraparound range '50-10/5' (Cloudflare's handling is not documented)",
+  ]);
   assert.match(parseCron("0 0 13 * FRI").warnings[0], /both set/);
   assert.match(parseCron("0 0 * * L").warnings[0], /Saturday/);
   assert.match(parseCron("0 0 LW * *").warnings[0], /L\/W\/#/);
@@ -149,6 +153,23 @@ Deno.test("extract from an entry file follows relative imports only", async () =
   ]);
   const dir = await extractEntry(FIX);
   assert.equal(dir.some((c) => c.name === "not imported"), true);
+});
+
+Deno.test("extract does not follow imports or symlinks out of the entry's directory", async () => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${tmp}/app`);
+    await Deno.writeTextFile(`${tmp}/outside.ts`, 'Deno.cron("outside", "0 * * * *", () => {});');
+    await Deno.symlink(`${tmp}/outside.ts`, `${tmp}/app/link.ts`);
+    await Deno.writeTextFile(
+      `${tmp}/app/main.ts`,
+      'import "../outside.ts";\nimport "./link.ts";\nDeno.cron("inside", "1 * * * *", () => {});',
+    );
+    const calls = await extractEntry(`${tmp}/app/main.ts`);
+    assert.deepEqual(calls.map((c) => `${c.file} ${c.name}`), ["main.ts inside"]);
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
 });
 
 Deno.test("CLI: cron extract prints triggers.crons JSON, notes on stderr, exit 1 on unconverted calls", async () => {
