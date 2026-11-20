@@ -1,4 +1,4 @@
-// vitest only: src/index.ts plus a KvPortDO subclass with a queue handler (tests/worker.ts).
+// vitest only: src/index.ts plus KvPortDO subclasses with a queue handler and low watch limits (tests/worker.ts).
 {
   "name": "kvport-test",
   "main": "worker.ts",
@@ -6,8 +6,9 @@
   "durable_objects": {
     "bindings": [
       { "name": "KVPORT", "class_name": "KvPortDO" },
-      { "name": "KVPORT_Q", "class_name": "QueueTestDO" }
+      { "name": "KVPORT_Q", "class_name": "QueueTestDO" },
+      { "name": "KVPORT_W", "class_name": "WatchTestDO" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KvPortDO", "QueueTestDO"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KvPortDO", "QueueTestDO", "WatchTestDO"] }]
 }

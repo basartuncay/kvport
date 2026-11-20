@@ -4,14 +4,14 @@ Status: alpha, unpublished. Not tested on a real Cloudflare account.
 
 Deno Deploy is scheduled to shut down about six months after 2026-10-09 ([deno.com/blog/cloudflare](https://deno.com/blog/cloudflare)), so Deno KV data and `kv.atomic()` code need a new home. Workers KV is eventually consistent and "not ideal for applications where you need support for atomic operations" ([Cloudflare docs](https://developers.cloudflare.com/kv/concepts/how-kv-works)), so check-and-set code cannot move to it as is.
 
-kvport puts a `Deno.Kv`-compatible API (get, getMany, set, delete, list, atomic check/set/delete/sum/min/max, versionstamps, `expireIn`, queues) on a SQLite-backed Durable Object, whose storage is "transactional and strongly consistent" ([Cloudflare docs](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api)). A Deno CLI exports your existing KV to a file, imports it into the Worker and verifies the copy.
+kvport puts a `Deno.Kv`-compatible API (get, getMany, set, delete, list, atomic check/set/delete/sum/min/max, versionstamps, `expireIn`, queues, watch) on a SQLite-backed Durable Object, whose storage is "transactional and strongly consistent" ([Cloudflare docs](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api)). A Deno CLI exports your existing KV to a file, imports it into the Worker and verifies the copy.
 
 ## 60-second quickstart
 
 You need Deno, Node 22.12+ with wrangler (`.nvmrc` pins 24; `nvm use` is optional), and a Cloudflare account.
 
 ```sh
-# 1. See which KV features your code uses (watch and cron are not supported)
+# 1. See which KV features your code uses (cron is not supported)
 deno run -A --unstable-kv cli/main.ts scan ./my-app
 
 # 2. Stop writes to the source, then export (local file or KV Connect URL)
@@ -71,6 +71,17 @@ export default {
 
 Delivery is at least once, so make the handler idempotent. Limits and differences: [COMPAT.md](COMPAT.md#queues), design notes: [docs/queues.md](docs/queues.md).
 
+### Watch
+
+`kv.watch(keys, { raw })` works as in Deno: the current entries at once, then the whole array whenever one of the keys changes.
+
+```ts
+const stream = openKv(env.KVPORT).watch([["game", id]]);
+for await (const [game] of stream) send(game.value); // e.g. to a browser over SSE or a WebSocket
+```
+
+The stream runs over a hibernatable WebSocket to the Durable Object, which can sleep while nothing changes, and reconnects on its own. Limits and differences: [COMPAT.md](COMPAT.md#watch), design notes: [docs/watch.md](docs/watch.md).
+
 `wrangler.jsonc` needs the Durable Object binding and a SQLite migration; see `examples/worker/wrangler.jsonc`. The full procedure, with a cutover checklist and rollback, is in [docs/migration.md](docs/migration.md).
 
 ## API compatibility
@@ -83,14 +94,15 @@ Delivery is at least once, so make the handler idempotent. Limits and difference
 | `KvU64`, versionstamps (20 hex chars) | supported; versionstamps are not the ones Deno issued |
 | `enqueue`, `atomic().enqueue` | supported; delivery by Durable Object alarm, at least once, with `delay`, `backoffSchedule`, `keysIfUndelivered` |
 | `listenQueue` | replaced by an `onQueue(value, kv)` override in a `KvPortDO` subclass; `kv.listenQueue()` throws |
-| `watch`, `Deno.cron` | not supported; `watch` throws |
+| `watch` | supported, with `raw`; over a hibernatable WebSocket to the Durable Object, reconnects on its own ([docs/watch.md](docs/watch.md)) |
+| `Deno.cron` | not supported |
 | `close()`, `Symbol.dispose` | no-ops |
 
 Limits, error types and every known difference: [COMPAT.md](COMPAT.md).
 
 ## How it is tested
 
-The same conformance cases run against two targets: `Deno.openKv(":memory:")` on real Deno (the oracle) and kvport inside workerd. Where Deno's behaviour (key order, limits, error types) disagreed with my assumptions, the oracle won and the case encodes Deno's behaviour. There are 139 conformance cases (10 of them for queues), and all 139 pass on both targets. Queue delivery is tested on workerd only (`tests/queue.test.ts`), since Deno delivers to `listenQueue` and kvport to an alarm; the Deno-side delivery facts are in [docs/queues.md](docs/queues.md).
+The same conformance cases run against two targets: `Deno.openKv(":memory:")` on real Deno (the oracle) and kvport inside workerd. Where Deno's behaviour (key order, limits, error types) disagreed with my assumptions, the oracle won and the case encodes Deno's behaviour. There are 152 conformance cases (10 of them for queues, 13 for watch), and all 152 pass on both targets. Queue delivery is tested on workerd only (`tests/queue.test.ts`), since Deno delivers to `listenQueue` and kvport to an alarm; the Deno-side delivery facts are in [docs/queues.md](docs/queues.md). The watch transport (reconnect, limits, cleanup) is tested on workerd in `tests/watch.test.ts`.
 
 ```sh
 npm ci                                       # once; deno test needs node_modules too
@@ -99,13 +111,14 @@ npx vitest run                               # workerd
 bash scripts/e2e.sh                          # 5000 entries end to end
 ```
 
-Results on 2026-11-20: `deno test` 237 passed, 0 failed (139 conformance cases plus codec, CLI and scanner tests); `npx vitest run` 169 passed (139 conformance cases plus Durable Object, queue-delivery and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
+Results on 2026-11-20: `deno test` 250 passed, 0 failed (152 conformance cases plus codec, CLI and scanner tests); `npx vitest run` 193 passed (152 conformance cases plus Durable Object, queue-delivery, watch and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
 
 `scripts/e2e.sh` seeds 5000 entries into a Deno KV file, exports, imports into `wrangler dev --local`, and compares SHA-256 digests of both sides. It then corrupts one line of the file and checks that `verify` exits non-zero.
 
 ## Limitations
 
-- No `watch` or `Deno.cron`. Use `scan` to find them.
+- No `Deno.cron`. Use `scan` to find it.
+- `watch`: at most 10 000 watchers per database and 1 000 per key; the stream belongs to the Worker request that opened it.
 - Queue handlers run inside the Durable Object, one message at a time per database. Messages still queued in Deno are not exported.
 - `export` pages through `list`, so it is not a snapshot. Stop writes first.
 - TTLs are dropped (Deno does not expose them) and versionstamps are reassigned on import.

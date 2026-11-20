@@ -21,3 +21,8 @@ export class QueueTestDO extends KvPortDO {
     await kv.set(["done", m.id], value);
   }
 }
+
+/** kv.watch limits lowered so tests can reach them. */
+export class WatchTestDO extends KvPortDO {
+  protected override watchLimits = { perDatabase: 3, perKey: 2 };
+}

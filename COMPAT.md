@@ -21,7 +21,7 @@ Reference: Deno 2.9.8 with `Deno.openKv(":memory:")`. The oracle decides; where 
 | `kv.enqueue(value, { delay, keysIfUndelivered, backoffSchedule })` | supported | Same limits, messages and return value as Deno; see the queue section below. |
 | `atomic().enqueue(...)` | supported | Committed in the same transaction as the other mutations; counts towards the 1000 mutations and the total size. |
 | `kv.listenQueue(handler)` | differs | Throws. Put the handler in `onQueue(value, kv)` of a `KvPortDO` subclass; the Durable Object's alarm delivers to it. |
-| `kv.watch` | not supported | Throws. |
+| `kv.watch(keys, { raw })` | supported | Same emits, limits and messages as Deno (max 10 keys); over a hibernatable WebSocket to the Durable Object. See the watch section below. |
 | `Deno.cron` | not supported | Not part of this library. |
 | `kv.close()`, `Symbol.dispose` | differs | No-ops. |
 | Remote KV Connect server | not supported | kvport is a client over a Durable Object, not a KV Connect endpoint. |
@@ -64,6 +64,24 @@ Differences from Deno:
 - Handler errors are logged by class name only. Deno logs the whole error, which can contain the payload.
 - Timing follows Durable Object alarms: a message is never delivered early, but may be late.
 
+## Watch
+
+Full notes, including how Deno was probed and why a WebSocket: [docs/watch.md](docs/watch.md).
+
+| Limit / behaviour | Value |
+|---|---|
+| Keys per watch | 10; 11 → `TypeError: Too many keys (max 10)` synchronously; `watch([])` ends at once |
+| Emits | current entries at once, then the whole array when a versionstamp changes; `raw: true` also on touches without change |
+| Slow reader | gets the latest state, not every intermediate one (as in Deno) |
+| Watchers | at most 10 000 per database and 1 000 per key, then the stream errors with `TypeError` |
+| Dropped connection | reconnects (100 ms doubling to 5 s) with the last versionstamps; errors after 10 failed reconnects |
+
+Differences from Deno:
+
+- An expired entry emits `null` when the Durable Object's sweep deletes it. Deno's `:memory:` expires lazily and did not emit.
+- `watch` works through `openKv(env.KVPORT)` in a Worker; the stream belongs to the request that opened it.
+- In `raw` mode, touches during a reconnect gap are not replayed; the reconnect emits only if a versionstamp differs.
+
 ## Error behaviour
 
 - `list`: bad selector, start greater than end, start/end outside the prefix, bad cursor, `batchSize` over 1000 throw `TypeError`; `limit <= 0` throws `Error`. As in Deno, cursor and batchSize problems surface on the first `next()`, not at `list()`.
@@ -83,7 +101,7 @@ Differences from Deno:
 
 ## Conformance cases
 
-139 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 139 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 139 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 15), since Deno delivers to `listenQueue` and kvport to an alarm. Some files generate cases in a loop, so the per-file numbers below are runtime counts:
+152 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 152 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 152 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 15), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 11). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
 
 | File | Cases |
 |---|---|
@@ -97,5 +115,6 @@ Differences from Deno:
 | `values.ts` | 34 |
 | `limits.ts` | 7 |
 | `queue.ts` | 10 |
+| `watch.ts` | 13 |
 
 Value coverage (`values.ts` and `src/codec/value.ts`): undefined, null, NaN, ±Infinity, -0, bigint, Date, RegExp, typed arrays, ArrayBuffer, Map, Set, nested structures, `KvU64`, Error. Functions and symbols are rejected.

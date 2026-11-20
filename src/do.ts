@@ -1,9 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
-import { decodeKey, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
+import { decodeKey, MAX_READ_KEY_BYTES, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
 import { decodeValue, encodeValue, valueSize, MAX_VALUE_BYTES } from "./codec/value.ts";
 import { isKvU64, KvU64 } from "./codec/kvu64.ts";
 
-import { KvPort, MAX_BACKOFF_INTERVAL, MAX_BACKOFF_INTERVALS, MAX_QUEUE_DELAY, MAX_UNDELIVERED_KEYS } from "./client.ts";
+import { KvPort, MAX_BACKOFF_INTERVAL, MAX_BACKOFF_INTERVALS, MAX_QUEUE_DELAY, MAX_UNDELIVERED_KEYS, MAX_WATCH_KEYS } from "./client.ts";
 import type { Check, CommitResult, Enqueue, KvPortStub, ListRow, Mutation, Row } from "./client.ts";
 
 const SWEEP_BATCH = 1000;
@@ -18,6 +18,12 @@ export const MAX_QUEUED = 100_000;
 export const LEASE_MS = 60_000;
 /** Deliveries per alarm run; more due messages get a follow-up alarm right away. */
 const QUEUE_BATCH = 100;
+
+// kv.watch (see docs/watch.md): one hibernatable WebSocket per watch; keys in the `watch` table.
+export const MAX_WATCHERS = 10_000;
+export const MAX_WATCHERS_PER_KEY = 1_000;
+/** Socket attachment: `vs` = versionstamps last sent (null until the watch request arrived). */
+type WatchState = { id: string; raw: boolean; vs: (string | null)[] | null };
 
 export const stamp = (n: number) => n.toString(16).padStart(20, "0");
 
@@ -48,6 +54,13 @@ export class KvPortDO extends DurableObject {
     // row count kept separately: COUNT(*) would read (and bill) every queued row on each enqueue
     this.sql.exec("CREATE TABLE IF NOT EXISTS qmeta(id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL)");
     this.sql.exec("INSERT OR IGNORE INTO qmeta(id, n) VALUES (1, 0)");
+    // watched keys per socket; the attachment (max 2 KB) is too small for 10 keys of 2 KB
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS watch(ws TEXT NOT NULL, i INTEGER NOT NULL, k BLOB NOT NULL, PRIMARY KEY (ws, i))",
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS watch_k ON watch(k)");
+    // a restart drops every socket without a close event, so rows without any live socket are stale
+    if (ctx.getWebSockets().length === 0) this.sql.exec("DELETE FROM watch");
     // messages enqueued before a handler was deployed: make sure an alarm picks them up
     if (this.hasHandler()) {
       ctx.blockConcurrencyWhile(async () => {
@@ -146,6 +159,7 @@ export class KvPortDO extends DurableObject {
       if (e instanceof CommitError) return { error: { name: e.kind, message: e.message } };
       throw e;
     }
+    if ("versionstamp" in res) this.notify(mutations.map((m) => m.k));
     if (earliest !== undefined) await this.scheduleSweep(earliest);
     return res;
   }
@@ -198,11 +212,12 @@ export class KvPortDO extends DurableObject {
   }
 
   async alarm() {
-    this.sql.exec(
-      "DELETE FROM kv WHERE k IN (SELECT k FROM kv WHERE expires <= ? LIMIT ?)",
+    const swept = this.sql.exec<{ k: ArrayBuffer }>(
+      "DELETE FROM kv WHERE k IN (SELECT k FROM kv WHERE expires <= ? LIMIT ?) RETURNING k",
       Date.now(),
       SWEEP_BATCH,
-    );
+    ).toArray();
+    this.notify(swept.map((r) => r.k));
     const handler = this.hasHandler();
     if (handler) await this.deliverDue();
     const e = this.sql.exec<{ e: number | null }>("SELECT MIN(expires) AS e FROM kv").one().e;
@@ -257,6 +272,7 @@ export class KvPortDO extends DurableObject {
       }
       this.removeQueued(m.id);
     });
+    this.notify(keys.map(unb64));
   }
 
   private removeQueued(id: number) {
@@ -276,13 +292,111 @@ export class KvPortDO extends DurableObject {
       decodeKey(new Uint8Array(e.k));
       if (valueSize(decodeValue(e.v)) > MAX_VALUE_BYTES) throw new TypeError("Invalid import value size");
     }
-    return this.ctx.storage.transactionSync(() => {
+    const n = this.ctx.storage.transactionSync(() => {
       const vs = this.nextStamp();
       for (const e of entries) {
         this.sql.exec("INSERT OR REPLACE INTO kv(k, v, vs, expires) VALUES (?, ?, ?, NULL)", e.k, e.v, vs);
       }
       return entries.length;
     });
+    this.notify(entries.map((e) => e.k));
+    return n;
+  }
+
+  /** Limits for kv.watch; a subclass may lower them. */
+  protected watchLimits = { perDatabase: MAX_WATCHERS, perKey: MAX_WATCHERS_PER_KEY };
+
+  /** WebSocket upgrade for kv.watch; the client then sends one watch request (see docs/watch.md). */
+  async fetch(req: Request): Promise<Response> {
+    if (new URL(req.url).pathname !== "/watch" || req.headers.get("Upgrade") !== "websocket") {
+      return new Response("Not found", { status: 404 });
+    }
+    const max = this.watchLimits.perDatabase;
+    if (this.ctx.getWebSockets().length >= max) {
+      return new Response(`Too many watchers (max ${max} per database)`, { status: 429 });
+    }
+    const [client, server] = Object.values(new WebSocketPair());
+    const id = crypto.randomUUID();
+    this.ctx.acceptWebSocket(server, [id]);
+    server.serializeAttachment({ id, raw: false, vs: null } satisfies WatchState);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer) {
+    const st = ws.deserializeAttachment() as WatchState;
+    const req = st.vs === null ? parseWatch(msg) : null; // one request per socket
+    if (!req) return ws.close(1008, "Invalid watch request");
+    const perKey = this.watchLimits.perKey;
+    for (const k of req.keys) {
+      if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM watch WHERE k = ?", k).one().n >= perKey) {
+        return ws.close(1008, `Too many watchers for one key (max ${perKey})`);
+      }
+    }
+    this.ctx.storage.transactionSync(() => {
+      req.keys.forEach((k, i) => this.sql.exec("INSERT INTO watch(ws, i, k) VALUES (?, ?, ?)", st.id, i, k));
+    });
+    st.raw = req.raw;
+    st.vs = req.vs ?? req.keys.map(() => ""); // "" never matches, so the first request always gets an emit
+    ws.serializeAttachment(st);
+    this.send(ws, st, req.keys, false);
+  }
+
+  webSocketClose(ws: WebSocket) {
+    this.unwatch(ws);
+    try {
+      ws.close();
+    } catch { /* already closed */ }
+  }
+
+  webSocketError(ws: WebSocket) {
+    this.unwatch(ws);
+  }
+
+  private unwatch(ws: WebSocket) {
+    const st = ws.deserializeAttachment() as WatchState | null;
+    if (st?.id) this.sql.exec("DELETE FROM watch WHERE ws = ?", st.id);
+  }
+
+  /** After a committed write: sends the current entries to every watcher of `keys` whose view changed. */
+  private notify(keys: ArrayBuffer[]) {
+    if (keys.length === 0 || this.ctx.getWebSockets().length === 0) return;
+    try {
+      this.notifyWatchers(keys);
+    } catch (e) {
+      // the write is already committed: a watcher problem must not turn it into an error
+      console.error(`kvport: watch notify failed: ${e instanceof Error ? e.constructor.name : typeof e}`);
+    }
+  }
+
+  private notifyWatchers(keys: ArrayBuffer[]) {
+    const ids = new Set<string>();
+    for (const k of keys) {
+      for (const r of this.sql.exec<{ ws: string }>("SELECT ws FROM watch WHERE k = ?", k)) ids.add(r.ws);
+    }
+    for (const id of ids) {
+      const ws = this.ctx.getWebSockets(id)[0];
+      if (!ws) {
+        this.sql.exec("DELETE FROM watch WHERE ws = ?", id);
+        continue;
+      }
+      const st = ws.deserializeAttachment() as WatchState;
+      const wk = this.sql.exec<{ k: ArrayBuffer }>("SELECT k FROM watch WHERE ws = ? ORDER BY i", id).toArray();
+      this.send(ws, st, wk.map((r) => r.k), st.raw);
+    }
+  }
+
+  /** Sends the entries of `keys` unless their versionstamps equal the last ones sent (`force`: raw mode). */
+  private send(ws: WebSocket, st: WatchState, keys: ArrayBuffer[], force: boolean) {
+    const rows = this.getMany(keys);
+    const vs = rows.map((r) => r?.vs ?? null);
+    if (!force && vs.every((v, i) => v === st.vs![i])) return;
+    try {
+      ws.send(JSON.stringify(rows));
+    } catch {
+      return; // closing; webSocketClose cleans up
+    }
+    st.vs = vs;
+    ws.serializeAttachment(st);
   }
 
   /** SHA-256 over `base64(k) \t v \n` of live entries in key order (format fixed in docs/plans/quirks.md). */
@@ -313,6 +427,32 @@ export class KvPortDO extends DurableObject {
     await w.close();
     const hex = [...new Uint8Array(await ds.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
     return { count, sha256: hex };
+  }
+}
+
+const VS_RE = /^[0-9a-f]{20}$/;
+
+/** Validates the client's watch request; null if malformed (the socket is then closed). */
+function parseWatch(msg: string | ArrayBuffer): { keys: ArrayBuffer[]; raw: boolean; vs: (string | null)[] | null } | null {
+  try {
+    const m = JSON.parse(typeof msg === "string" ? msg : "");
+    if (!Array.isArray(m?.keys) || m.keys.length < 1 || m.keys.length > MAX_WATCH_KEYS) return null;
+    const keys = m.keys.map((s: unknown) => {
+      if (typeof s !== "string") throw 0;
+      const k = unb64(s);
+      if (k.byteLength + 1 > MAX_READ_KEY_BYTES) throw 0;
+      decodeKey(new Uint8Array(k));
+      return k;
+    });
+    let vs = null;
+    if (m.vs != null) {
+      if (!Array.isArray(m.vs) || m.vs.length !== keys.length) return null;
+      if (!m.vs.every((v: unknown) => v === null || (typeof v === "string" && VS_RE.test(v)))) return null;
+      vs = m.vs;
+    }
+    return { keys, raw: m.raw === true, vs };
+  } catch {
+    return null;
   }
 }
 

@@ -52,6 +52,8 @@ export interface KvPortStub {
   getMany(keys: ArrayBuffer[]): Promise<(Row | null)[]>;
   list(start: ArrayBuffer, end: ArrayBuffer, reverse: boolean, limit: number): Promise<{ rows: ListRow[]; more: boolean }>;
   commit(checks: Check[], mutations: Mutation[], enqueues?: Enqueue[]): Promise<CommitResult>;
+  /** WebSocket upgrade for watch (a Durable Object stub has it). */
+  fetch?(url: string, init?: RequestInit): Promise<Response>;
 }
 type Namespace = { idFromName(name: string): unknown; get(id: never): unknown };
 
@@ -97,6 +99,11 @@ export const MAX_BACKOFF_INTERVALS = 5;
 export const MAX_BACKOFF_INTERVAL = 60 * 60 * 1000;
 export const MAX_UNDELIVERED_KEYS = 100;
 
+/** Deno 2.9.8: `Too many keys (max 10)`, thrown synchronously. */
+export const MAX_WATCH_KEYS = 10;
+/** Consecutive failed reconnects before a watch stream errors. */
+const WATCH_RETRIES = 10;
+
 export type EnqueueOptions = { delay?: number; keysIfUndelivered?: KvKey[]; backoffSchedule?: number[] };
 
 function checkEnqueueOptions(opts: EnqueueOptions | undefined) {
@@ -124,6 +131,89 @@ function checkEnqueueOptions(opts: EnqueueOptions | undefined) {
   if (kiu && kiu.length > MAX_UNDELIVERED_KEYS) {
     throw new TypeError(`Too many keysIfUndelivered (max ${MAX_UNDELIVERED_KEYS})`);
   }
+}
+
+/**
+ * kv.watch over a hibernatable WebSocket to the Durable Object (docs/watch.md). Pull-based like Deno's:
+ * a reader that falls behind gets the latest entries, not every intermediate state. On a dropped
+ * connection it reconnects with the last versionstamps it saw, so nothing is re-sent and no change is lost.
+ */
+function watchStream(stub: KvPortStub, keys: readonly KvKey[], raw: boolean): ReadableStream<KvEntryMaybe[]> {
+  if (!Array.isArray(keys)) throw new TypeError("Invalid keys: expected an array of keys");
+  if (keys.length > MAX_WATCH_KEYS) throw new TypeError(`Too many keys (max ${MAX_WATCH_KEYS})`);
+  const enc = keys.map(readKey);
+  const norm = enc.map(decodeKey);
+  const wire = enc.map((b) => btoa(String.fromCharCode(...b)));
+  let latest: KvEntryMaybe[] | null = null;
+  let failure: Error | null = null;
+  let wake: (() => void) | null = null;
+  let seen: (string | null)[] | null = null;
+  let ws: WebSocket | null = null;
+  let done = false;
+  let retries = 0;
+  const signal = () => {
+    wake?.();
+    wake = null;
+  };
+  const fail = (e: Error) => {
+    failure ??= e;
+    signal();
+  };
+  const retry = () => {
+    if (done) return;
+    if (++retries > WATCH_RETRIES) return fail(new Error("kvport: watch connection lost"));
+    setTimeout(connect, Math.min(100 * 2 ** (retries - 1), 5000));
+  };
+  const connect = async () => {
+    if (!stub.fetch) return fail(new TypeError("kvport: watch needs a Durable Object stub"));
+    let res: Response;
+    try {
+      res = await stub.fetch("http://kvport/watch", { headers: { Upgrade: "websocket" } });
+    } catch {
+      return retry(); // object reset or network error
+    }
+    const sock = (res as Response & { webSocket?: WebSocket | null }).webSocket;
+    if (!sock) return fail(new TypeError(await res.text())); // limit reached or not a KvPortDO
+    if (done) return sock.accept(), sock.close(1000);
+    ws = sock;
+    let ended = false;
+    const end = (code: number, reason: string) => {
+      if (ended) return;
+      ended = true;
+      ws = null;
+      if (done) return;
+      if (code === 1008) fail(new TypeError(reason)); // rejected by the object: limit or bad request
+      else retry();
+    };
+    sock.addEventListener("message", (ev) => {
+      const rows = JSON.parse(ev.data as string) as (Row | null)[];
+      retries = 0;
+      seen = rows.map((r) => r?.vs ?? null);
+      latest = rows.map((r, i) => entry(norm[i], r));
+      signal();
+    });
+    sock.addEventListener("close", (ev) => end(ev.code, ev.reason));
+    sock.addEventListener("error", () => end(1006, ""));
+    sock.accept();
+    sock.send(JSON.stringify({ keys: wire, raw, vs: seen }));
+  };
+  return new ReadableStream<KvEntryMaybe[]>({
+    start(ctrl) {
+      if (enc.length === 0) ctrl.close(); // as in Deno: no keys, empty stream
+      else connect();
+    },
+    async pull(ctrl) {
+      while (latest === null && failure === null && !done) await new Promise<void>((r) => (wake = r));
+      if (done) return;
+      if (latest) ctrl.enqueue(latest), latest = null;
+      else ctrl.error(failure);
+    },
+    cancel() {
+      done = true;
+      signal();
+      ws?.close(1000);
+    },
+  });
 }
 
 const entry = (key: KvKey, r: { v: string; vs: string } | null): KvEntryMaybe =>
@@ -368,8 +458,6 @@ export class AtomicOperation {
   }
 }
 
-const unsupported = (x: string) => new Error(`kvport: ${x} is not supported; see COMPAT.md`);
-
 export class KvPort {
   #stub: KvPortStub;
 
@@ -419,8 +507,12 @@ export class KvPort {
     throw new Error("kvport: listenQueue is not available in a Worker; override onQueue(value, kv) in a KvPortDO subclass (see COMPAT.md)");
   }
 
-  watch(): never {
-    throw unsupported("watch");
+  /** Same as Deno's: the current entries at once, then a new array whenever a versionstamp changes. */
+  watch<T extends readonly unknown[]>(
+    keys: readonly KvKey[],
+    options?: { raw?: boolean },
+  ): ReadableStream<{ [K in keyof T]: KvEntryMaybe<T[K]> }> {
+    return watchStream(this.#stub, keys, !!options?.raw) as never;
   }
 
   close(): void {}

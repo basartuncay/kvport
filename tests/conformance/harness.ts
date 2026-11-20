@@ -28,6 +28,7 @@ export interface KvLike {
   list(selector: any, opts?: { limit?: number; reverse?: boolean; cursor?: string; batchSize?: number }): ListIter;
   atomic(): AtomicLike;
   enqueue(value: unknown, opts?: EnqueueOpts): Promise<{ ok: boolean; versionstamp: string }>;
+  watch(keys: any[][], opts?: { raw?: boolean }): ReadableStream<Entry[]>;
 }
 
 export interface Ctx {

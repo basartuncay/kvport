@@ -21,7 +21,7 @@ const EXPECTED = [
   "app/queue.ts:1 enqueue supported",
   "app/queue.ts:2 listenQueue needs-change",
   "app/run.ts:1 unstable-kv info",
-  "app/watch.ts:1 watch gap",
+  "app/watch.ts:1 watch supported",
   "config/deno.json:2 unstable-kv info",
   "config/deno.jsonc:2 unstable-kv info",
 ];
@@ -64,8 +64,8 @@ Deno.test("counts files and findings per status", async () => {
   // 10 scanned: 8 under app/ plus 2 config files. node_modules, dist and docs/*.md are not counted.
   assert.equal(report.files_scanned, 10);
   assert.deepEqual(report.summary, {
-    supported: 11,
-    gap: 2,
+    supported: 12,
+    gap: 1,
     needs_change: 2,
     info: 3,
   });
@@ -137,7 +137,7 @@ Deno.test("--json output parses and matches the report", async () => {
 Deno.test("default output is Markdown with a summary table and gaps first", async () => {
   const res = await runCli([FIXTURES]);
   assert.equal(res.code, 0);
-  assert.match(res.stdout, /\| gap \| 2 \|/);
+  assert.match(res.stdout, /\| gap \| 1 \|/);
   assert.match(res.stdout, /## gap\n/);
   assert.ok(res.stdout.indexOf("## gap") < res.stdout.indexOf("## supported"));
   assert.match(res.stdout, /`app\/queue\.ts:1`/);
@@ -160,15 +160,16 @@ Deno.test("markdown puts a STOP banner first when gaps exist", async () => {
   const md = toMarkdown(await scan(new URL("./fixtures/scan", import.meta.url).pathname));
   const i = md.indexOf("STOP:");
   if (i < 0 || i > md.indexOf("| Status |")) throw new Error("banner missing or not before the table");
-  assert.match(md, /STOP: 2 use\(s\) of features kvport does not support \(watch or cron\)/);
+  assert.match(md, /STOP: 1 use\(s\) of features kvport does not support \(Deno\.cron\)/);
   assert.match(md, /listenQueue.*suggest: move the handler into onQueue/);
 });
 
-Deno.test("queues alone do not trigger the STOP banner", async () => {
+Deno.test("queues and watch alone do not trigger the STOP banner", async () => {
   const { scan, toMarkdown } = await import("../cli/scan.ts");
   const dir = await Deno.makeTempDir({ prefix: "kvport-scan-" });
   try {
     await Deno.copyFile(`${FIXTURES}/app/queue.ts`, `${dir}/queue.ts`);
+    await Deno.copyFile(`${FIXTURES}/app/watch.ts`, `${dir}/watch.ts`);
     const report = await scan(dir);
     assert.equal(report.summary.gap, 0);
     assert.equal(toMarkdown(report).includes("STOP:"), false);

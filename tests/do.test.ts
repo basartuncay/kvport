@@ -75,7 +75,6 @@ it("DO errors keep their class in the client", async () => {
   const { kv } = fresh();
   await kv.set(["n"], 1);
   await expect(kv.atomic().sum(["n"], 1n).commit()).rejects.toBeInstanceOf(TypeError);
-  expect(() => kv.watch()).toThrow(/not supported/);
 });
 
 it("expireIn far past the alarm limit (year 2189) writes and does not throw", async () => {
