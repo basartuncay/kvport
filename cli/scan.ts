@@ -52,7 +52,8 @@ const RULES: Rule[] = [
     status: "supported (always strong)",
     pattern: /consistency:/,
   },
-  { feature: "queue", status: "gap", pattern: /\.(enqueue|listenQueue)\(/ },
+  { feature: "enqueue", status: "supported", pattern: /\.enqueue\(/ },
+  { feature: "listenQueue", status: "needs-change", pattern: /\.listenQueue\(/ },
   { feature: "watch", status: "gap", pattern: /\.watch\(/, gate: "kv" },
   { feature: "Deno.cron", status: "gap", pattern: /Deno\.cron\(/ },
   { feature: "unstable-kv", status: "info", pattern: /--unstable-kv/ },
@@ -65,7 +66,7 @@ const UNSTABLE_KV_ARRAY = /"unstable"\s*:\s*\[[^\]]*"kv"[^\]]*\]/g;
 
 const HINTS: Record<string, string> = {
   "Deno.openKv": "replace with the kvport client",
-  queue: "use Cloudflare Queues or Durable Object alarms",
+  listenQueue: "move the handler into onQueue(value, kv) of a KvPortDO subclass",
   watch: "use WebSocket or a Durable Object",
   "Deno.cron": "use Workers Cron Triggers",
 };
@@ -203,7 +204,7 @@ export function toMarkdown(report: Report): string {
     "",
     ...(s.gap > 0
       ? [
-        `> **STOP: ${s.gap} use(s) of features kvport does not support (queues, watch or cron).** ` +
+        `> **STOP: ${s.gap} use(s) of features kvport does not support (watch or cron).** ` +
         "Rewrite these before migrating. Also check your database size: one Durable Object holds at most 10 GB (Workers Paid) or 1 GB (Free).",
         "",
       ]
