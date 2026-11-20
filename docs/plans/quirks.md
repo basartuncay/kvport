@@ -9,6 +9,8 @@
 7. Deno picks up `*.test.ts` → workerd-only test files must be excluded in `deno.json`; Deno-only tests use `_test.ts`.
 8. Keys go to the DO as `ArrayBuffer` over RPC (SQL BLOB accepts ArrayBuffer).
 9. Run: `deno test -A --unstable-kv tests/` (oracle + Deno-side unit tests) and `npx vitest run` (workerd).
+10. vitest uses `tests/wrangler.test.jsonc` (main `tests/worker.ts`: the library plus `QueueTestDO`, a subclass with an `onQueue` handler, bound as `KVPORT_Q`). The root `wrangler.jsonc` is what `scripts/e2e.sh` runs.
+11. Alarms fire for real under vitest-pool-workers: a message enqueued with no delay can be delivered before the test calls `runDurableObjectAlarm`. Queue tests enqueue with a 60 s delay and run `alarm()` themselves (see `tests/queue.test.ts`).
 
 # Oracle facts (Deno 2.9.8, probed by P1/P3)
 - getMany max 10 keys (11 → TypeError). Atomic: max 1000 mutations, 100 checks (→ TypeError).
@@ -21,5 +23,6 @@
 - Export NDJSON line: `{"k":"<base64 of encodeKey(key)>","v":"<encodeValue(value) string>"}` — versionstamps and TTLs are NOT carried (Deno does not expose TTL; new versionstamps are assigned on import).
 - First line is a header: `{"kvport":1,"exportedAt":"<ISO>","source":"<redacted url or path>"}` (never include tokens).
 - Digest: iterate entries in key order; SHA-256 over concatenation of `k_base64 + "\t" + v + "\n"`; result `{count, sha256}` (hex). Same on both sides.
+- DO RPC `commit(checks, mutations, enqueues?)`: `enqueues` = `{ v: <queue-encoded value>, delay: ms, backoff: number[] | null, kiu: ArrayBuffer[] }[]` (queue values use `encodeQueueValue`: V8-size accounting, no top-level KvU64/Uint8Array shortcut). Queue facts: docs/queues.md.
 - DO RPC (P2): `importBatch(entries: {k: ArrayBuffer, v: string}[]): Promise<number>` (upsert, new versionstamp per batch, all-or-nothing per batch, max 500 entries) and `digest(): Promise<{count: number, sha256: string}>` (skips expired entries).
 - HTTP admin (P6): `POST /__kvport/import?db=<name>` body = NDJSON lines (no header), `Authorization: Bearer <KVPORT_ADMIN_TOKEN>`, ≤ 1 MiB and ≤ 500 lines per request → `{"imported": n}`; `GET /__kvport/digest?db=<name>` → `{count, sha256}`. 404 if the secret is unset; 401 wrong token; 413 too big.

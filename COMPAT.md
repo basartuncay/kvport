@@ -18,7 +18,9 @@ Reference: Deno 2.9.8 with `Deno.openKv(":memory:")`. The oracle decides; where 
 | `atomic().commit()` | supported | `{ ok: true, versionstamp }` or `{ ok: false }` on a failed check. Runs in one `transactionSync`. |
 | `KvU64` | supported | Only a top-level `KvU64` stays a `KvU64` (same as Deno). |
 | Versionstamps | differs | 20 hex chars, strictly increasing per database, but not the values Deno issued. Imported entries get new ones, so saved `check()` stamps from before the move are invalid. |
-| `atomic().enqueue`, `kv.enqueue`, `kv.listenQueue` | not supported | Throw `kvport: ... is not supported`. |
+| `kv.enqueue(value, { delay, keysIfUndelivered, backoffSchedule })` | supported | Same limits, messages and return value as Deno; see the queue section below. |
+| `atomic().enqueue(...)` | supported | Committed in the same transaction as the other mutations; counts towards the 1000 mutations and the total size. |
+| `kv.listenQueue(handler)` | differs | Throws. Put the handler in `onQueue(value, kv)` of a `KvPortDO` subclass; the Durable Object's alarm delivers to it. |
 | `kv.watch` | not supported | Throws. |
 | `Deno.cron` | not supported | Not part of this library. |
 | `kv.close()`, `Symbol.dispose` | differs | No-ops. |
@@ -40,6 +42,28 @@ Reference: Deno 2.9.8 with `Deno.openKv(":memory:")`. The oracle decides; where 
 
 Not an oracle limit but a kvport one: one Durable Object per database, 10 GB on Workers Paid and 1 GB on Free ([Cloudflare limits](https://developers.cloudflare.com/durable-objects/platform/limits)).
 
+## Queues
+
+Full notes, including how Deno was probed: [docs/queues.md](docs/queues.md).
+
+| Limit / behaviour | Value |
+|---|---|
+| `delay` | 0 to 30 days in ms; negative, NaN or larger → `TypeError` with Deno's message |
+| `backoffSchedule` | at most 5 intervals of 0 to 3 600 000 ms; default `[100, 1000, 5000, 30000, 60000]` (6 attempts); `[]` = one attempt |
+| Payload | V8-serialised size ≤ 65536 (a `Uint8Array` fits 65523 bytes, not 65536 as in `set`) |
+| Delivery | at least once, via the Durable Object alarm, one message at a time, oldest first, up to 100 per alarm run |
+| After the last attempt | the value is written to every `keysIfUndelivered` key (shared new versionstamp), then the message is deleted |
+| Queued messages | at most 100 000 per database, then `TypeError: Queue is full (max 100000 messages)` (Deno Deploy's limit; Deno local has none) |
+
+Differences from Deno:
+
+- `listenQueue` is replaced by the `onQueue` override (see README). Without an override, messages wait in the queue.
+- `keysIfUndelivered`: at most 100 keys, each must be a valid write key (non-empty, ≤ 2048 bytes), and they count towards the 81 920-byte key total. Deno accepts any keys there and writes them unchecked.
+- Deno runs handlers concurrently; kvport runs one at a time per database.
+- A delivery that never finishes (isolate gone) counts as a failed attempt after a 60 s lease; Deno uses a 5 s deadline with keepalive.
+- Handler errors are logged by class name only. Deno logs the whole error, which can contain the payload.
+- Timing follows Durable Object alarms: a message is never delivered early, but may be late.
+
 ## Error behaviour
 
 - `list`: bad selector, start greater than end, start/end outside the prefix, bad cursor, `batchSize` over 1000 throw `TypeError`; `limit <= 0` throws `Error`. As in Deno, cursor and batchSize problems surface on the first `next()`, not at `list()`.
@@ -54,11 +78,12 @@ Not an oracle limit but a kvport one: one Durable Object per database, 10 GB on 
 
 - Versionstamps and TTLs are not preserved by export/import (see README).
 - `expireIn` on Deno's `:memory:` is lazy; tests do not assume a deletion time.
+- Messages still waiting in a Deno queue are not exported: Deno KV has no API to read them. Drain the queue (stop enqueuing, let `listenQueue` finish) before the export.
 - Latency: every call is an RPC to a Durable Object, which may sit in another region than your Worker.
 
 ## Conformance cases
 
-129 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 129 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 129 passed), as of 2026-11-20. Some files generate cases in a loop, so the per-file numbers below are runtime counts:
+139 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 139 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 139 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 15), since Deno delivers to `listenQueue` and kvport to an alarm. Some files generate cases in a loop, so the per-file numbers below are runtime counts:
 
 | File | Cases |
 |---|---|
@@ -71,5 +96,6 @@ Not an oracle limit but a kvport one: one Durable Object per database, 10 GB on 
 | `expire.ts` | 6 |
 | `values.ts` | 34 |
 | `limits.ts` | 7 |
+| `queue.ts` | 10 |
 
 Value coverage (`values.ts` and `src/codec/value.ts`): undefined, null, NaN, ±Infinity, -0, bigint, Date, RegExp, typed arrays, ArrayBuffer, Map, Set, nested structures, `KvU64`, Error. Functions and symbols are rejected.
