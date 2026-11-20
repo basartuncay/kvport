@@ -18,6 +18,12 @@ export const MAX_QUEUED = 100_000;
 export const LEASE_MS = 60_000;
 /** Deliveries per alarm run; more due messages get a follow-up alarm right away. */
 const QUEUE_BATCH = 100;
+/**
+ * Wall-clock budget of one alarm run. Cloudflare cuts an alarm handler off after 15 minutes of wall time
+ * (developers.cloudflare.com/durable-objects/platform/limits, "Wall time limits by invocation type");
+ * deliveries stop at 70 % of it and the alarm is re-armed at once.
+ */
+export const ALARM_BUDGET_MS = 15 * 60_000;
 
 // kv.watch (see docs/watch.md): one hibernatable WebSocket per watch; keys in the `watch` table.
 export const MAX_WATCHERS = 10_000;
@@ -172,8 +178,10 @@ export class KvPortDO extends DurableObject {
     for (const e of enqueues) {
       const backoff = e.backoff ?? DEFAULT_BACKOFF;
       if (
-        !(e.delay >= 0 && e.delay <= MAX_QUEUE_DELAY) || backoff.length > MAX_BACKOFF_INTERVALS ||
-        !backoff.every((x) => x >= 0 && x <= MAX_BACKOFF_INTERVAL) || e.kiu.length > MAX_UNDELIVERED_KEYS ||
+        typeof e.delay !== "number" || !(e.delay >= 0 && e.delay <= MAX_QUEUE_DELAY) || !Array.isArray(backoff) ||
+        backoff.length > MAX_BACKOFF_INTERVALS ||
+        !backoff.every((x) => typeof x === "number" && x >= 0 && x <= MAX_BACKOFF_INTERVAL) ||
+        typeof e.v !== "string" || !Array.isArray(e.kiu) || e.kiu.length > MAX_UNDELIVERED_KEYS ||
         !e.kiu.every((k) => k.byteLength > 0 && k.byteLength <= MAX_WRITE_KEY_BYTES)
       ) {
         throw new CommitError("TypeError", "Invalid enqueue");
@@ -219,17 +227,20 @@ export class KvPortDO extends DurableObject {
     ).toArray();
     this.notify(swept.map((r) => r.k));
     const handler = this.hasHandler();
-    if (handler) await this.deliverDue();
+    if (handler) await this.deliverDue(Date.now() + this.alarmBudgetMs * 0.7);
     const e = this.sql.exec<{ e: number | null }>("SELECT MIN(expires) AS e FROM kv").one().e;
     const q = handler ? this.nextQueueTs() : null;
     const next = Math.min(e ?? Infinity, q ?? Infinity);
     if (next !== Infinity) await this.ctx.storage.setAlarm(Math.min(Math.max(next, Date.now()), ALARM_MAX));
   }
 
-  /** At-least-once delivery of due messages, oldest first, one at a time. */
-  private async deliverDue() {
+  /** Wall-clock budget of one alarm run (ALARM_BUDGET_MS); a test may lower it. */
+  protected alarmBudgetMs = ALARM_BUDGET_MS;
+
+  /** At-least-once delivery of due messages, oldest first, one at a time, until `deadline`. */
+  private async deliverDue(deadline: number) {
     type Q = { id: number; v: string; backoff: string; kiu: string; attempt: number; leased: number };
-    for (let i = 0; i < QUEUE_BATCH; i++) {
+    for (let i = 0; i < QUEUE_BATCH && Date.now() < deadline; i++) {
       const m = this.sql
         .exec<Q>("SELECT id, v, backoff, kiu, attempt, leased FROM queue WHERE ts <= ? ORDER BY ts, id LIMIT 1", Date.now())
         .toArray()[0];
@@ -327,8 +338,10 @@ export class KvPortDO extends DurableObject {
     const req = st.vs === null ? parseWatch(msg) : null; // one request per socket
     if (!req) return ws.close(1008, "Invalid watch request");
     const perKey = this.watchLimits.perKey;
-    for (const k of req.keys) {
-      if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM watch WHERE k = ?", k).one().n >= perKey) {
+    const hex = req.keys.map(hexOf);
+    for (const [i, k] of req.keys.entries()) {
+      const dup = hex.filter((h) => h === hex[i]).length; // duplicate keys in one watch each take a row
+      if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM watch WHERE k = ?", k).one().n + dup > perKey) {
         return ws.close(1008, `Too many watchers for one key (max ${perKey})`);
       }
     }
@@ -338,7 +351,7 @@ export class KvPortDO extends DurableObject {
     st.raw = req.raw;
     st.vs = req.vs ?? req.keys.map(() => ""); // "" never matches, so the first request always gets an emit
     ws.serializeAttachment(st);
-    this.send(ws, st, req.keys, false);
+    this.send(ws, st, this.getMany(req.keys), false);
   }
 
   webSocketClose(ws: WebSocket) {
@@ -373,6 +386,17 @@ export class KvPortDO extends DurableObject {
     for (const k of keys) {
       for (const r of this.sql.exec<{ ws: string }>("SELECT ws FROM watch WHERE k = ?", k)) ids.add(r.ws);
     }
+    // one read per distinct key, shared by all watchers (a hot key may have 1000)
+    const now = Date.now();
+    const cache = new Map<string, Row | null>();
+    const read = (k: ArrayBuffer) => {
+      const h = hexOf(k);
+      if (!cache.has(h)) {
+        const r = this.row(k, now);
+        cache.set(h, r ? { v: r.v, vs: stamp(r.vs) } : null);
+      }
+      return cache.get(h)!;
+    };
     for (const id of ids) {
       const ws = this.ctx.getWebSockets(id)[0];
       if (!ws) {
@@ -381,13 +405,12 @@ export class KvPortDO extends DurableObject {
       }
       const st = ws.deserializeAttachment() as WatchState;
       const wk = this.sql.exec<{ k: ArrayBuffer }>("SELECT k FROM watch WHERE ws = ? ORDER BY i", id).toArray();
-      this.send(ws, st, wk.map((r) => r.k), st.raw);
+      this.send(ws, st, wk.map((r) => read(r.k)), st.raw);
     }
   }
 
-  /** Sends the entries of `keys` unless their versionstamps equal the last ones sent (`force`: raw mode). */
-  private send(ws: WebSocket, st: WatchState, keys: ArrayBuffer[], force: boolean) {
-    const rows = this.getMany(keys);
+  /** Sends `rows` unless their versionstamps equal the last ones sent (`force`: raw mode). */
+  private send(ws: WebSocket, st: WatchState, rows: (Row | null)[], force: boolean) {
     const vs = rows.map((r) => r?.vs ?? null);
     if (!force && vs.every((v, i) => v === st.vs![i])) return;
     try {
@@ -434,8 +457,10 @@ const VS_RE = /^[0-9a-f]{20}$/;
 
 /** Validates the client's watch request; null if malformed (the socket is then closed). */
 function parseWatch(msg: string | ArrayBuffer): { keys: ArrayBuffer[]; raw: boolean; vs: (string | null)[] | null } | null {
+  // 10 keys of 2 KB in base64 plus versionstamps stay under 32 KB; anything larger is not a watch request
+  if (typeof msg !== "string" || msg.length > 65_536) return null;
   try {
-    const m = JSON.parse(typeof msg === "string" ? msg : "");
+    const m = JSON.parse(msg);
     if (!Array.isArray(m?.keys) || m.keys.length < 1 || m.keys.length > MAX_WATCH_KEYS) return null;
     const keys = m.keys.map((s: unknown) => {
       if (typeof s !== "string") throw 0;
@@ -456,6 +481,7 @@ function parseWatch(msg: string | ArrayBuffer): { keys: ArrayBuffer[]; raw: bool
   }
 }
 
+const hexOf = (k: ArrayBuffer) => [...new Uint8Array(k)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
 
 function b64(bytes: Uint8Array): string {

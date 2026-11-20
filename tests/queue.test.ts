@@ -118,6 +118,16 @@ it("a delivery whose isolate died counts as a failed attempt (bounded retries)",
   expect((await kv.get(["dead", "crash"])).value).toEqual({ id: "crash" });
 });
 
+it("a crashed delivery with retries left is requeued after the next backoff interval", async () => {
+  const { kv, stub } = fresh();
+  await kv.enqueue({ id: "crash2" }, { ...LATER, backoffSchedule: [1000] });
+  await sql(stub, "UPDATE queue SET leased = 1, attempt = 1, ts = 0");
+  const s = await step(stub);
+  expect(s.rows).toMatchObject([{ attempt: 1, leased: 0 }]);
+  expect(near(s.rows[0].gap, [1000])).toBe(1000);
+  expect((await kv.get(["attempts", "crash2"])).versionstamp).toBe(null); // not delivered in the same run
+});
+
 it("a running delivery holds a lease, so another alarm run does not deliver it twice", async () => {
   const { kv, stub } = fresh();
   await kv.enqueue({ id: "lease" }, LATER);
@@ -172,6 +182,36 @@ it("the queue holds at most 100,000 messages", async () => {
   const err = await kv.enqueue("full", LATER).catch((e) => e);
   expect(err).toBeInstanceOf(TypeError);
   expect(err.message).toBe("Queue is full (max 100000 messages)");
+});
+
+it("Queue is full rolls back a set in the same atomic and leaves the count unchanged", async () => {
+  const { kv, stub } = fresh();
+  await sql(stub, "UPDATE qmeta SET n = 100000");
+  const err = await kv.atomic().set(["rb"], 1).enqueue("full", LATER).commit().catch((e) => e);
+  expect(err).toBeInstanceOf(TypeError);
+  expect(err.message).toBe("Queue is full (max 100000 messages)");
+  expect((await kv.get(["rb"])).versionstamp).toBe(null);
+  expect(await count(stub)).toBe(100000);
+  expect(await sql(stub, "SELECT id FROM queue")).toEqual([]);
+});
+
+it("the object re-checks enqueue types: a string delay or backoff interval is rejected", async () => {
+  const { stub } = fresh();
+  const v = JSON.stringify("x");
+  for (const e of [{ v, delay: "5", backoff: null, kiu: [] }, { v, delay: 0, backoff: ["100"], kiu: [] }, { v, delay: 0, backoff: "abc", kiu: [] }]) {
+    expect(await stub.commit([], [], [e as never])).toEqual({ error: { name: "TypeError", message: "Invalid enqueue" } });
+  }
+  expect(await count(stub)).toBe(0);
+});
+
+it("an alarm run stops delivering at 70 % of its wall-clock budget and re-arms at once", async () => {
+  const { kv, stub } = fresh();
+  for (let i = 0; i < 5; i++) await kv.enqueue({ id: `slow${i}`, sleep: 400 }, LATER);
+  await runInDurableObject(stub, (inst) => void ((inst as unknown as { alarmBudgetMs: number }).alarmBudgetMs = 1000));
+  const s = await step(stub); // deadline 700 ms: the second delivery ends at ~800 ms
+  expect(s.rows).toHaveLength(3);
+  expect(s.alarm!).toBeLessThan(1000); // gap from the run's start: re-armed for its end (~800 ms), the rest are due
+  expect((await kv.get(["done", "slow1"])).versionstamp).not.toBe(null);
 });
 
 it("kvport-only: keysIfUndelivered keys are validated (Deno 2.9.8 accepts and writes them unchecked)", async () => {

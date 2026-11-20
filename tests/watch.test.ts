@@ -6,6 +6,7 @@ import { openKv } from "../src/client.ts";
 import { encodeKey } from "../src/codec/key.ts";
 import { encodeValue } from "../src/codec/value.ts";
 import type { KvPortDO } from "../src/do.ts";
+import worker from "../src/index.ts";
 
 type Stub = DurableObjectStub<KvPortDO>;
 type Reader = ReadableStreamDefaultReader<{ key: unknown; value: unknown; versionstamp: string | null }[]>;
@@ -64,6 +65,22 @@ it("per-key limit: a third watcher of one key errors; other keys still work", as
   expect(await rows(stub)).toBe(3);
   await a.cancel();
   await b.cancel();
+});
+
+it("duplicate keys in one watch count toward the per-key limit", async () => {
+  const { kv } = fresh(env.KVPORT_W);
+  await expect(kv.watch([["d"], ["d"], ["d"]]).getReader().read()).rejects.toThrow(
+    new TypeError("Too many watchers for one key (max 2)"),
+  );
+  const ok = kv.watch([["d"], ["d"]]).getReader() as Reader;
+  expect(await next(ok)).toHaveLength(2);
+  await ok.cancel();
+});
+
+it("the public Worker route does not expose the watch upgrade", async () => {
+  const res = await worker.fetch(new Request("https://x/watch", { headers: { Upgrade: "websocket" } }), env as never);
+  expect(res.status).toBe(404);
+  expect((res as Response & { webSocket?: unknown }).webSocket ?? null).toBe(null);
 });
 
 it("100 watchers of one key all get the change; watchers of other keys get nothing", async () => {
@@ -139,7 +156,7 @@ it("an admin import emits", async () => {
   await r.cancel();
 });
 
-it("the object rejects malformed and repeated watch requests with 1008, and plain fetches with 404", async () => {
+it("the object rejects malformed, binary, oversized and repeated watch requests with 1008, and plain fetches with 404", async () => {
   const { stub } = fresh();
   expect((await stub.fetch("http://kvport/watch")).status).toBe(404);
   const open = async () => {
@@ -150,7 +167,7 @@ it("the object rejects malformed and repeated watch requests with 1008, and plai
     ws.accept();
     return { ws, closed, msgs };
   };
-  for (const bad of ["garbage", JSON.stringify({ keys: [] }), JSON.stringify({ keys: ["!!"] }), JSON.stringify({ keys: ["AQ=="], vs: ["x"] })]) {
+  for (const bad of ["garbage", new Uint8Array([123]).buffer, JSON.stringify({ keys: ["AQ=="], pad: "x".repeat(70_000) }), JSON.stringify({ keys: [] }), JSON.stringify({ keys: ["!!"] }), JSON.stringify({ keys: ["AQ=="], vs: ["x"] })]) {
     const c = await open();
     c.ws.send(bad);
     expect(await c.closed).toBe(1008);

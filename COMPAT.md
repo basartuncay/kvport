@@ -101,7 +101,7 @@ Differences from Deno:
 
 ## Conformance cases
 
-152 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 152 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 152 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 15), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 11). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
+152 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 152 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 152 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 19), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 13). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
 
 | File | Cases |
 |---|---|
