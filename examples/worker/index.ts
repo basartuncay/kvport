@@ -1,6 +1,12 @@
 import { type KvPort, openKv } from "../../src/client.ts";
 import { handleAdmin } from "../../src/admin.ts";
-import { KvPortDO as Base } from "../../src/index.ts";
+import { cron, KvPortDO as Base } from "../../src/index.ts";
+
+// Deno.cron, moved: same name, schedule, options and handler as before. The trigger string goes into wrangler.jsonc;
+// `kvport cron extract examples/worker/index.ts` prints it. Each run bumps ["ticks"].
+cron.register("tick", { minute: { every: 5 } }, { backoffSchedule: [1000] }, async ({ kv }) => {
+  await kv.atomic().sum(["ticks"], 1n).commit();
+});
 
 // Queue handler (Deno: kv.listenQueue). Each delivered message bumps ["delivered"].
 export class KvPortDO extends Base {
@@ -17,6 +23,7 @@ interface Env {
 // GET /  -> increments and returns a counter using check + sum (retries on conflict), and enqueues
 // a message that onQueue counts under ["delivered"].
 export default {
+  scheduled: cron.dispatch,
   async fetch(req: Request, env: Env): Promise<Response> {
     // /__kvport/import and /__kvport/digest; returns 404 unless the secret is set
     const admin = await handleAdmin(req, env);

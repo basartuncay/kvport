@@ -1,4 +1,4 @@
-// Usage: deno run -A --unstable-kv cli/main.ts export|import|verify|scan ...
+// Usage: deno run -A --unstable-kv cli/main.ts export|import|verify|scan|cron ...
 import { parseArgs } from "node:util";
 import { exportKv } from "./export.ts";
 import { importFile } from "./import.ts";
@@ -9,6 +9,7 @@ const USAGE = `usage: kvport <command>
   import <file> --url https://<worker>/ [--db default] [--batch 500] [--dry-run]
   verify <file> (--url https://<worker>/ [--db default] | --source <kv path>)
   scan <dir> [--json]
+  cron extract <entry file or dir>   prints wrangler triggers.crons for Deno.cron calls
 Token: env KVPORT_ADMIN_TOKEN (import, verify --url).`;
 
 async function main(argv: string[]): Promise<number> {
@@ -17,6 +18,10 @@ async function main(argv: string[]): Promise<number> {
     Deno.args.splice(0, Deno.args.length, ...rest); // scan.ts reads Deno.args
     await import("./scan.ts");
     return 0;
+  }
+  if (cmd === "cron") {
+    const { cronMain } = await import("./cron.ts");
+    return cronMain(rest);
   }
   if (!["export", "import", "verify"].includes(cmd)) {
     console.error(USAGE);

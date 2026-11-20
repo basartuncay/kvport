@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Report, scan } from "../cli/scan.ts";
+import { type Report, scan, toMarkdown } from "../cli/scan.ts";
 
 const FIXTURES = `${import.meta.dirname}/fixtures/scan`;
 const CLI = `${import.meta.dirname}/../cli/scan.ts`;
@@ -11,7 +11,7 @@ const EXPECTED = [
   "app/atomic.ts:4 sum/min/max supported",
   "app/atomic.ts:6 sum/min/max supported",
   "app/atomic.ts:7 sum/min/max supported",
-  "app/cron.ts:1 Deno.cron gap",
+  "app/cron.ts:1 Deno.cron needs-change",
   "app/main.ts:1 Deno.openKv needs-change",
   "app/main.ts:2 expireIn supported",
   "app/main.ts:3 KvU64 supported",
@@ -65,8 +65,8 @@ Deno.test("counts files and findings per status", async () => {
   assert.equal(report.files_scanned, 10);
   assert.deepEqual(report.summary, {
     supported: 12,
-    gap: 1,
-    needs_change: 2,
+    gap: 0,
+    needs_change: 3,
     info: 3,
   });
 });
@@ -134,12 +134,12 @@ Deno.test("--json output parses and matches the report", async () => {
   assert.deepEqual(keys(parsed), EXPECTED);
 });
 
-Deno.test("default output is Markdown with a summary table and gaps first", async () => {
+Deno.test("default output is Markdown with a summary table and needs-change first", async () => {
   const res = await runCli([FIXTURES]);
   assert.equal(res.code, 0);
-  assert.match(res.stdout, /\| gap \| 1 \|/);
-  assert.match(res.stdout, /## gap\n/);
-  assert.ok(res.stdout.indexOf("## gap") < res.stdout.indexOf("## supported"));
+  assert.match(res.stdout, /\| needs-change \| 3 \|/);
+  assert.match(res.stdout, /## needs-change\n/);
+  assert.ok(res.stdout.indexOf("## needs-change") < res.stdout.indexOf("## supported"));
   assert.match(res.stdout, /`app\/queue\.ts:1`/);
 });
 
@@ -155,27 +155,22 @@ Deno.test("a missing directory exits 2 with a message", async () => {
   assert.match(res.stderr, /scan failed/);
 });
 
-Deno.test("markdown puts a STOP banner first when gaps exist", async () => {
-  const { scan, toMarkdown } = await import("../cli/scan.ts");
-  const md = toMarkdown(await scan(new URL("./fixtures/scan", import.meta.url).pathname));
-  const i = md.indexOf("STOP:");
-  if (i < 0 || i > md.indexOf("| Status |")) throw new Error("banner missing or not before the table");
-  assert.match(md, /STOP: 1 use\(s\) of features kvport does not support \(Deno\.cron\)/);
+Deno.test("Deno.cron needs a change: no STOP banner, the wrangler triggers are printed", async () => {
+  const report = await scan(FIXTURES);
+  assert.deepEqual(report.crons.map((c) => [c.file, c.line, c.name, c.cron]), [["app/cron.ts", 1, "cleanup", "0 * * * *"]]);
+  const md = toMarkdown(report);
+  assert.equal(md.includes("STOP"), false);
+  assert.match(md, /Deno\.cron \(suggest: cron\.register/);
+  assert.match(md, /## Deno\.cron triggers[\s\S]*"crons": \[\n\s+"0 \* \* \* \*"\n\s+\]/);
   assert.match(md, /listenQueue.*suggest: move the handler into onQueue/);
 });
 
-Deno.test("queues and watch alone do not trigger the STOP banner", async () => {
-  const { scan, toMarkdown } = await import("../cli/scan.ts");
-  const dir = await Deno.makeTempDir({ prefix: "kvport-scan-" });
-  try {
-    await Deno.copyFile(`${FIXTURES}/app/queue.ts`, `${dir}/queue.ts`);
-    await Deno.copyFile(`${FIXTURES}/app/watch.ts`, `${dir}/watch.ts`);
-    const report = await scan(dir);
-    assert.equal(report.summary.gap, 0);
-    assert.equal(toMarkdown(report).includes("STOP:"), false);
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-  }
+Deno.test("a cron call that is not a literal is listed as not converted", async () => {
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(`${dir}/a.ts`, "Deno.cron('x', SCHED, f);\n");
+    const md = toMarkdown(await scan(dir));
+    assert.match(md, /`a\.ts:1` not converted: name or schedule is not a literal/);
+  });
 });
 
 Deno.test("CLI prints one line when no Deno KV usage is found", async () => {

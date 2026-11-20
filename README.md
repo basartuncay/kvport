@@ -11,7 +11,7 @@ kvport puts a `Deno.Kv`-compatible API (get, getMany, set, delete, list, atomic 
 You need Deno, Node 22.12+ with wrangler (`.nvmrc` pins 24; `nvm use` is optional), and a Cloudflare account.
 
 ```sh
-# 1. See which KV features your code uses (cron is not supported)
+# 1. See which KV features your code uses (and the cron triggers you need)
 deno run -A --unstable-kv cli/main.ts scan ./my-app
 
 # 2. Stop writes to the source, then export (local file or KV Connect URL)
@@ -82,6 +82,23 @@ for await (const [game] of stream) send(game.value); // e.g. to a browser over S
 
 The stream runs over a hibernatable WebSocket to the Durable Object, which can sleep while nothing changes, and reconnects on its own. Limits and differences: [COMPAT.md](COMPAT.md#watch), design notes: [docs/watch.md](docs/watch.md).
 
+### Cron
+
+`Deno.cron(...)` becomes `cron.register(...)` with the same arguments, and `scheduled` calls `cron.dispatch`:
+
+```ts
+import { cron } from "kvport";
+
+// was: Deno.cron("cleanup", { hour: { every: 6 } }, { backoffSchedule: [1000] }, async () => { ... })
+cron.register("cleanup", { hour: { every: 6 } }, { backoffSchedule: [1000] }, async ({ kv }) => {
+  await kv.delete(["tmp"]);
+});
+
+export default { scheduled: cron.dispatch /* , fetch ... */ };
+```
+
+`deno run -A cli/main.ts cron extract src/index.ts` prints `{ "triggers": { "crons": ["0 */6 * * *"] } }` for `wrangler.jsonc`, and warns where Cloudflare's cron syntax may read a schedule differently. Runs of one name never overlap (lease row in the Durable Object), and failed runs are retried by its alarm. Limits and differences: [COMPAT.md](COMPAT.md#cron), design notes: [docs/cron.md](docs/cron.md).
+
 `wrangler.jsonc` needs the Durable Object binding and a SQLite migration; see `examples/worker/wrangler.jsonc`. The full procedure, with a cutover checklist and rollback, is in [docs/migration.md](docs/migration.md).
 
 ## API compatibility
@@ -95,7 +112,7 @@ The stream runs over a hibernatable WebSocket to the Durable Object, which can s
 | `enqueue`, `atomic().enqueue` | supported; delivery by Durable Object alarm, at least once, with `delay`, `backoffSchedule`, `keysIfUndelivered` |
 | `listenQueue` | replaced by an `onQueue(value, kv)` override in a `KvPortDO` subclass; `kv.listenQueue()` throws |
 | `watch` | supported, with `raw`; over a hibernatable WebSocket to the Durable Object, reconnects on its own ([docs/watch.md](docs/watch.md)) |
-| `Deno.cron` | not supported |
+| `Deno.cron` | `cron.register` (same arguments) + `scheduled: cron.dispatch`; no overlap per name, `backoffSchedule` retries by alarm; triggers from `kvport cron extract` ([docs/cron.md](docs/cron.md)) |
 | `close()`, `Symbol.dispose` | no-ops |
 
 Limits, error types and every known difference: [COMPAT.md](COMPAT.md).
@@ -111,13 +128,13 @@ npx vitest run                               # workerd
 bash scripts/e2e.sh                          # 5000 entries end to end
 ```
 
-Results on 2026-11-20: `deno test` 250 passed, 0 failed (152 conformance cases plus codec, CLI and scanner tests); `npx vitest run` 199 passed (152 conformance cases plus Durable Object, queue-delivery, watch and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
+Results on 2026-11-20: `deno test` 258 passed, 0 failed (152 conformance cases plus codec, CLI, scanner and cron tests); `npx vitest run` 207 passed (152 conformance cases plus Durable Object, queue-delivery, watch, cron and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
 
 `scripts/e2e.sh` seeds 5000 entries into a Deno KV file, exports, imports into `wrangler dev --local`, and compares SHA-256 digests of both sides. It then corrupts one line of the file and checks that `verify` exits non-zero.
 
 ## Limitations
 
-- No `Deno.cron`. Use `scan` to find it.
+- `Deno.cron`: handlers run in the `"default"` database's Durable Object, and a scheduled run replaces a pending retry ([docs/cron.md](docs/cron.md)).
 - `watch`: at most 10 000 watchers per database and 1 000 per key; the stream belongs to the Worker request that opened it.
 - Queue handlers run inside the Durable Object, one message at a time per database. Messages still queued in Deno are not exported.
 - `export` pages through `list`, so it is not a snapshot. Stop writes first.
@@ -139,7 +156,7 @@ Results on 2026-11-20: `deno test` 250 passed, 0 failed (152 conformance cases p
 
 ```
 src/        client, Durable Object, codecs, admin routes
-cli/        export, import, verify, scan
+cli/        export, import, verify, scan, cron extract
 examples/   a minimal worker
 tests/      conformance cases, workerd and Deno tests
 scripts/    seed and e2e

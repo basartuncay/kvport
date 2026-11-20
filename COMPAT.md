@@ -22,7 +22,7 @@ Reference: Deno 2.9.8 with `Deno.openKv(":memory:")`. The oracle decides; where 
 | `atomic().enqueue(...)` | supported | Committed in the same transaction as the other mutations; counts towards the 1000 mutations and the total size. |
 | `kv.listenQueue(handler)` | differs | Throws. Put the handler in `onQueue(value, kv)` of a `KvPortDO` subclass; the Durable Object's alarm delivers to it. |
 | `kv.watch(keys, { raw })` | supported | Same emits, limits and messages as Deno (max 10 keys); over a hibernatable WebSocket to the Durable Object. See the watch section below. |
-| `Deno.cron` | not supported | Not part of this library. |
+| `Deno.cron(name, schedule, [options], handler)` | differs | `cron.register(...)` with the same arguments, triggers in `wrangler.jsonc` (`kvport cron extract`), `scheduled: cron.dispatch`. See the cron section below. |
 | `kv.close()`, `Symbol.dispose` | differs | No-ops. |
 | Remote KV Connect server | not supported | kvport is a client over a Durable Object, not a KV Connect endpoint. |
 
@@ -82,6 +82,25 @@ Differences from Deno:
 - `watch` works through `openKv(env.KVPORT)` in a Worker; the stream belongs to the request that opened it.
 - In `raw` mode, touches during a reconnect gap are not replayed; the reconnect emits only if a versionstamp differs.
 
+## Cron
+
+Full notes, including the Deno sources read and the Cloudflare syntax comparison: [docs/cron.md](docs/cron.md).
+
+| Limit / behaviour | Value |
+|---|---|
+| Name | at most 64 characters: ASCII letters, digits, whitespace, `-`, `_`; unique; Deno's messages |
+| Schedule | Deno's 5-field grammar and object form, checked against `Deno.cron` on 78 inputs; UTC |
+| Weekday numbers | 1 = Sunday … 7 = Saturday in both Deno 2.9.8 and Cloudflare, copied unchanged |
+| Jobs | at most 100 per isolate; Cloudflare allows 5 distinct triggers per account on Free |
+| Overlap | none per name: a run while one holds the lease (at most 15 min) is skipped |
+| `backoffSchedule` | at most 5 delays of 0 to 3 600 000 ms; default none (as on Deploy); retries run from the Durable Object alarm |
+
+Differences from Deno:
+
+- Handlers run in the `KvPortDO` of database `"default"` and receive `{ name, env, kv }`.
+- A scheduled run replaces a pending retry (Deploy would still run it).
+- Wraparound ranges, day of month plus day of week, and `L`/`W`/`#` forms get a warning from `extract`: Cloudflare does not document how it reads them.
+
 ## Error behaviour
 
 - `list`: bad selector, start greater than end, start/end outside the prefix, bad cursor, `batchSize` over 1000 throw `TypeError`; `limit <= 0` throws `Error`. As in Deno, cursor and batchSize problems surface on the first `next()`, not at `list()`.
@@ -101,7 +120,7 @@ Differences from Deno:
 
 ## Conformance cases
 
-152 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 152 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 152 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 19), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 13). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
+152 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 152 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 152 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 19), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 13) and cron dispatch, overlap and retries (`tests/cron.test.ts`, 8). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
 
 | File | Cases |
 |---|---|

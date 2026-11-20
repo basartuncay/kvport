@@ -11,7 +11,7 @@ deno run -A --unstable-kv cli/main.ts scan ./my-app
 deno run -A --unstable-kv cli/main.ts scan ./my-app --json
 ```
 
-If it reports `Deno.cron`, that part has no replacement in kvport (use Workers Cron Triggers); decide how to handle it before you cut over. `watch` works as is from a Worker (limits in [COMPAT.md](../COMPAT.md#watch)). `enqueue` works as is; a `listenQueue` handler moves into `onQueue(value, kv)` of a `KvPortDO` subclass (see README). Messages still queued in Deno are not exported, so let the queue drain before the export.
+If it reports `Deno.cron`, it also prints the `triggers.crons` entries for `wrangler.jsonc` (or run `deno run -A cli/main.ts cron extract <entry>`); read its warnings, which flag schedules Cloudflare may read differently ([docs/cron.md](cron.md)). `watch` works as is from a Worker (limits in [COMPAT.md](../COMPAT.md#watch)). `enqueue` works as is; a `listenQueue` handler moves into `onQueue(value, kv)` of a `KvPortDO` subclass (see README). Messages still queued in Deno are not exported, so let the queue drain before the export.
 
 ## 2. Deploy the Worker
 
@@ -56,7 +56,7 @@ printf %s "$KVPORT_ADMIN_TOKEN" | npx wrangler secret put KVPORT_ADMIN_TOKEN
    deno run -A --unstable-kv cli/main.ts verify out.ndjson --url https://<worker>/
    ```
    Exit 0 means the count and SHA-256 of the whole Durable Object equal those of the file. Any extra key in the target, or an export made with `--prefix`, is a mismatch.
-6. [ ] Switch the code: `Deno.openKv()` becomes `openKv(env.KVPORT)` (named database: `openKv(env.KVPORT, "name")`). Move the `listenQueue` handler into `onQueue`; `watch` stays; remove any cron use.
+6. [ ] Switch the code: `Deno.openKv()` becomes `openKv(env.KVPORT)` (named database: `openKv(env.KVPORT, "name")`). Move the `listenQueue` handler into `onQueue`; `watch` stays; `Deno.cron(...)` becomes `cron.register(...)` with the same arguments, `scheduled: cron.dispatch` goes into the default export, and the extracted `triggers.crons` into `wrangler.jsonc`. Stop the Deno Deploy crons at cutover so a job does not run on both sides.
 7. [ ] Smoke test the app against the Worker, including one `atomic().check()` path.
 8. [ ] Keep `out.ndjson` somewhere safe (it holds all your data; treat it as a secret).
 9. [ ] Remove the admin secret: `npx wrangler secret delete KVPORT_ADMIN_TOKEN`.

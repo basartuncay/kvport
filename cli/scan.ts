@@ -1,4 +1,5 @@
 // Read-only scanner for Deno KV usage. Regex over source text only: scanned code is never imported or run.
+import { type CronCall, extractCrons, triggerCrons } from "./cron_extract.ts";
 
 export type Status =
   | "supported"
@@ -19,6 +20,8 @@ export interface Report {
   root: string;
   files_scanned: number;
   findings: Finding[];
+  /** Deno.cron calls with their wrangler trigger strings (see `kvport cron extract`). */
+  crons: CronCall[];
   summary: {
     supported: number;
     gap: number;
@@ -55,7 +58,7 @@ const RULES: Rule[] = [
   { feature: "enqueue", status: "supported", pattern: /\.enqueue\(/ },
   { feature: "listenQueue", status: "needs-change", pattern: /\.listenQueue\(/ },
   { feature: "watch", status: "supported", pattern: /\.watch\(/, gate: "kv" },
-  { feature: "Deno.cron", status: "gap", pattern: /Deno\.cron\(/ },
+  { feature: "Deno.cron", status: "needs-change", pattern: /Deno\.cron\(/ },
   { feature: "unstable-kv", status: "info", pattern: /--unstable-kv/ },
   { feature: "getMany", status: "supported", pattern: /getMany\(/, gate: "kv" },
   { feature: "list", status: "supported", pattern: /\.list\(/, gate: "kv" },
@@ -67,7 +70,7 @@ const UNSTABLE_KV_ARRAY = /"unstable"\s*:\s*\[[^\]]*"kv"[^\]]*\]/g;
 const HINTS: Record<string, string> = {
   "Deno.openKv": "replace with the kvport client",
   listenQueue: "move the handler into onQueue(value, kv) of a KvPortDO subclass",
-  "Deno.cron": "use Workers Cron Triggers",
+  "Deno.cron": "cron.register(...) plus cron.dispatch in scheduled(); triggers below (docs/cron.md)",
 };
 
 const SKIP_DIRS = new Set([
@@ -88,7 +91,7 @@ interface FileRef {
   rel: string;
 }
 
-async function collect(
+export async function collect(
   dir: string,
   rel: string,
   out: FileRef[],
@@ -165,6 +168,7 @@ export async function scan(root: string): Promise<Report> {
   refs.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 
   const findings: Finding[] = [];
+  const crons: CronCall[] = [];
   let filesScanned = 0;
   for (const ref of refs) {
     const { size } = await Deno.stat(ref.abs);
@@ -172,6 +176,7 @@ export async function scan(root: string): Promise<Report> {
     const text = await Deno.readTextFile(ref.abs);
     filesScanned++;
     findings.push(...scanText(ref.rel, text));
+    if (text.includes("Deno.cron(")) crons.push(...extractCrons(ref.rel, text));
   }
   findings.sort((
     a,
@@ -182,6 +187,7 @@ export async function scan(root: string): Promise<Report> {
     root,
     files_scanned: filesScanned,
     findings,
+    crons,
     summary: summarize(findings),
   };
 }
@@ -204,16 +210,8 @@ export function toMarkdown(report: Report): string {
     "",
     `Files scanned: ${report.files_scanned}`,
     "",
-    ...(s.gap > 0
-      ? [
-        `> **STOP: ${s.gap} use(s) of features kvport does not support (Deno.cron).** ` +
-        "Rewrite these before migrating. Also check your database size: one Durable Object holds at most 10 GB (Workers Paid) or 1 GB (Free).",
-        "",
-      ]
-      : []),
     "| Status | Count |",
     "| --- | ---: |",
-    `| gap | ${s.gap} |`,
     `| needs-change | ${s.needs_change} |`,
     `| supported | ${s.supported} |`,
     `| info | ${s.info} |`,
@@ -228,6 +226,15 @@ export function toMarkdown(report: Report): string {
       const hint = HINTS[f.feature] ? ` (suggest: ${HINTS[f.feature]})` : "";
       const snippet = f.snippet.replaceAll("`", "'");
       out.push(`- \`${f.file}:${f.line}\` ${f.feature}${hint}: \`${snippet}\``);
+    }
+  }
+  if (report.crons.length) {
+    out.push("", "## Deno.cron triggers", "", "For wrangler.jsonc (same as `kvport cron extract`):", "", "```json");
+    out.push(JSON.stringify({ triggers: { crons: triggerCrons(report.crons) } }, null, 2), "```", "");
+    for (const c of report.crons) {
+      const where = `\`${c.file}:${c.line}\``;
+      out.push(c.cron ? `- ${where} "${c.name}" → \`${c.cron}\`` : `- ${where} not converted: ${c.error}`);
+      for (const w of c.warnings) out.push(`  - warning: ${w.replaceAll("`", "'")}`);
     }
   }
   return out.join("\n") + "\n";

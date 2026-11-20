@@ -5,6 +5,7 @@ import { isKvU64, KvU64 } from "./codec/kvu64.ts";
 
 import { KvPort, MAX_BACKOFF_INTERVAL, MAX_BACKOFF_INTERVALS, MAX_QUEUE_DELAY, MAX_UNDELIVERED_KEYS, MAX_WATCH_KEYS } from "./client.ts";
 import type { Check, CommitResult, Enqueue, KvPortStub, ListRow, Mutation, Row } from "./client.ts";
+import { cronJob, type CronResult } from "./cron.ts";
 
 const SWEEP_BATCH = 1000;
 const IMPORT_MAX = 500;
@@ -24,6 +25,12 @@ const QUEUE_BATCH = 100;
  * deliveries stop at 70 % of it and the alarm is re-armed at once.
  */
 export const ALARM_BUDGET_MS = 15 * 60_000;
+
+/**
+ * Deno.cron (see docs/cron.md): a run holds the lease row for at most this long. Matches the 15-minute wall-time limit
+ * of Cron Triggers and alarms; a run whose isolate died stops blocking the next one after it.
+ */
+export const CRON_LEASE_MS = 15 * 60_000;
 
 // kv.watch (see docs/watch.md): one hibernatable WebSocket per watch; keys in the `watch` table.
 export const MAX_WATCHERS = 10_000;
@@ -60,6 +67,10 @@ export class KvPortDO extends DurableObject {
     // row count kept separately: COUNT(*) would read (and bill) every queued row on each enqueue
     this.sql.exec("CREATE TABLE IF NOT EXISTS qmeta(id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL)");
     this.sql.exec("INSERT OR IGNORE INTO qmeta(id, n) VALUES (1, 0)");
+    // Deno.cron per job name: lease = end of the running run (0 when idle); retry_at = next retry, attempt = retries done
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS cron(name TEXT PRIMARY KEY, lease INTEGER NOT NULL, retry_at INTEGER, attempt INTEGER NOT NULL)",
+    );
     // watched keys per socket; the attachment (max 2 KB) is too small for 10 keys of 2 KB
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS watch(ws TEXT NOT NULL, i INTEGER NOT NULL, k BLOB NOT NULL, PRIMARY KEY (ws, i))",
@@ -228,10 +239,61 @@ export class KvPortDO extends DurableObject {
     this.notify(swept.map((r) => r.k));
     const handler = this.hasHandler();
     if (handler) await this.deliverDue(Date.now() + this.alarmBudgetMs * 0.7);
+    await this.retryCrons();
     const e = this.sql.exec<{ e: number | null }>("SELECT MIN(expires) AS e FROM kv").one().e;
     const q = handler ? this.nextQueueTs() : null;
-    const next = Math.min(e ?? Infinity, q ?? Infinity);
+    const c = this.sql.exec<{ c: number | null }>("SELECT MIN(retry_at) AS c FROM cron").one().c;
+    const next = Math.min(e ?? Infinity, q ?? Infinity, c ?? Infinity);
     if (next !== Infinity) await this.ctx.storage.setAlarm(Math.min(Math.max(next, Date.now()), ALARM_MAX));
+  }
+
+  /** Runs the cron job `name` now (called by cron.dispatch for a Cron Trigger), unless a run of it is in progress. */
+  cronRun(name: string): Promise<CronResult> {
+    return this.runCron(name, false);
+  }
+
+  private async retryCrons() {
+    const due = this.sql.exec<{ name: string }>("SELECT name FROM cron WHERE retry_at <= ? ORDER BY retry_at", Date.now());
+    for (const { name } of due.toArray()) await this.runCron(name, true);
+  }
+
+  /**
+   * One run, at most one at a time per name. A scheduled run replaces a pending retry; a retry that finds the job
+   * running or already superseded is dropped. After a failure the next retry waits backoff[attempt] ms.
+   */
+  private async runCron(name: string, retry: boolean): Promise<CronResult> {
+    const job = cronJob(name);
+    if (!job) {
+      this.sql.exec("UPDATE cron SET retry_at = NULL WHERE name = ?", name);
+      console.error(`kvport: cron job "${name}" is not registered in this isolate (call cron.register at module top level)`);
+      return "unknown";
+    }
+    // no await between this read and the write below, so two calls cannot both take the lease
+    const now = Date.now();
+    const row = this.sql
+      .exec<{ lease: number; retry_at: number | null; attempt: number }>("SELECT lease, retry_at, attempt FROM cron WHERE name = ?", name)
+      .toArray()[0];
+    if (row && row.lease > now) return "skipped";
+    if (retry && row?.retry_at == null) return "skipped";
+    const attempt = retry ? row!.attempt : 0;
+    this.sql.exec("INSERT OR REPLACE INTO cron(name, lease, retry_at, attempt) VALUES (?, ?, NULL, ?)", name, now + CRON_LEASE_MS, attempt);
+    let ok = false;
+    try {
+      await job.handler({ name, env: this.env as Record<string, unknown>, kv: new KvPort(this as unknown as KvPortStub) });
+      ok = true;
+    } catch (err) {
+      // class name only, as for queue handlers
+      const kind = err instanceof Error ? err.constructor.name : typeof err;
+      console.error(`kvport: cron job "${name}" failed (retry ${attempt} of ${job.backoff.length}): ${kind}`);
+    }
+    if (ok || attempt >= job.backoff.length) {
+      this.sql.exec("UPDATE cron SET lease = 0, retry_at = NULL, attempt = 0 WHERE name = ?", name);
+    } else {
+      const at = Date.now() + job.backoff[attempt];
+      this.sql.exec("UPDATE cron SET lease = 0, retry_at = ?, attempt = ? WHERE name = ?", at, attempt + 1, name);
+      await this.scheduleSweep(at);
+    }
+    return ok ? "ok" : "failed";
   }
 
   /** Wall-clock budget of one alarm run (ALARM_BUDGET_MS); a test may lower it. */
