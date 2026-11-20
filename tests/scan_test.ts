@@ -176,3 +176,13 @@ Deno.test("queues alone do not trigger the STOP banner", async () => {
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("CLI prints one line when no Deno KV usage is found", async () => {
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(`${dir}/a.ts`, "export const x = 1;\n");
+    const r = await runCli([dir]);
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, /^no Deno KV usage found/);
+    assert.equal(r.stdout.trim().split("\n").length, 1);
+  });
+});

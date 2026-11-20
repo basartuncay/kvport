@@ -8,7 +8,7 @@ kvport puts a `Deno.Kv`-compatible API (get, getMany, set, delete, list, atomic 
 
 ## 60-second quickstart
 
-You need Deno, Node 22+ with wrangler, and a Cloudflare account.
+You need Deno, Node 22.12+ with wrangler (`.nvmrc` pins 24; `nvm use` is optional), and a Cloudflare account.
 
 ```sh
 # 1. See which KV features your code uses (watch and cron are not supported)
@@ -93,8 +93,8 @@ Limits, error types and every known difference: [COMPAT.md](COMPAT.md).
 The same conformance cases run against two targets: `Deno.openKv(":memory:")` on real Deno (the oracle) and kvport inside workerd. Where Deno's behaviour (key order, limits, error types) disagreed with my assumptions, the oracle won and the case encodes Deno's behaviour. There are 139 conformance cases (10 of them for queues), and all 139 pass on both targets. Queue delivery is tested on workerd only (`tests/queue.test.ts`), since Deno delivers to `listenQueue` and kvport to an alarm; the Deno-side delivery facts are in [docs/queues.md](docs/queues.md).
 
 ```sh
+npm ci                                       # once; deno test needs node_modules too
 deno test -A --unstable-kv tests/            # oracle + Deno-side unit tests
-export PATH=~/.nvm/versions/node/v24.22.2/bin:$PATH
 npx vitest run                               # workerd
 bash scripts/e2e.sh                          # 5000 entries end to end
 ```

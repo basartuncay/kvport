@@ -2,7 +2,7 @@
 
 Read the README limitations first. This guide assumes a single database and a brief write freeze.
 
-Prerequisites: Deno, Node 22+ (for wrangler), a Cloudflare account, this repo checked out.
+Prerequisites: Deno, Node 22.12+ (for wrangler), a Cloudflare account, this repo checked out.
 
 ## 1. Scan your code
 

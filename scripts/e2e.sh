@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end: seed Deno KV -> export -> wrangler dev (local) -> import -> verify (OK) -> corrupt -> verify (fail).
 set -euo pipefail
-export PATH=~/.nvm/versions/node/v24.22.2/bin:$PATH
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 T="$(mktemp -d)"

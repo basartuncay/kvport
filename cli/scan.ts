@@ -196,6 +196,9 @@ const STATUS_ORDER: Status[] = [
 ];
 
 export function toMarkdown(report: Report): string {
+  if (report.findings.length === 0) {
+    return `no Deno KV usage found (${report.files_scanned} files scanned in ${report.root})\n`;
+  }
   const s = report.summary;
   const out: string[] = [
     `# Deno KV scan: ${report.root}`,
@@ -217,10 +220,6 @@ export function toMarkdown(report: Report): string {
     `| info | ${s.info} |`,
   ];
 
-  if (report.findings.length === 0) {
-    out.push("", "No Deno KV features found.");
-    return out.join("\n") + "\n";
-  }
 
   for (const status of STATUS_ORDER) {
     const group = report.findings.filter((f) => f.status === status);

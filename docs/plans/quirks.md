@@ -1,6 +1,6 @@
 # Toolchain quirks (from P0 canary)
 
-1. Node 24: prefix every command with `export PATH=~/.nvm/versions/node/v24.22.2/bin:$PATH`.
+1. Node 24: run `nvm use` (.nvmrc) before every command.
 2. After a fresh `npm install`: `npm install-scripts approve workerd esbuild` (npm blocks postinstall by default).
 3. `compatibility_date` max 2026-08-22 for the bundled workerd (wrangler.jsonc uses 2026-08-20).
 4. vitest config: `cloudflareTest({ wrangler: { configPath } })` plugin from `@cloudflare/vitest-pool-workers` 0.23.0 (vitest 4.1.12).
