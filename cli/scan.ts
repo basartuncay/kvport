@@ -38,6 +38,7 @@ interface Rule {
   gate?: "kv" | "atomic";
 }
 
+// `(<[^()]*>)?` also matches calls with type arguments, e.g. kv.watch<[Deno.KvU64]>(...).
 const RULES: Rule[] = [
   { feature: "Deno.openKv", status: "needs-change", pattern: /Deno\.openKv\(/ },
   { feature: "atomic", status: "supported", pattern: /\.atomic\(/ },
@@ -57,11 +58,11 @@ const RULES: Rule[] = [
   },
   { feature: "enqueue", status: "supported", pattern: /\.enqueue\(/ },
   { feature: "listenQueue", status: "needs-change", pattern: /\.listenQueue\(/ },
-  { feature: "watch", status: "supported", pattern: /\.watch\(/, gate: "kv" },
+  { feature: "watch", status: "supported", pattern: /\.watch(<[^()]*>)?\(/, gate: "kv" },
   { feature: "Deno.cron", status: "needs-change", pattern: /Deno\.cron\(/ },
   { feature: "unstable-kv", status: "info", pattern: /--unstable-kv/ },
-  { feature: "getMany", status: "supported", pattern: /getMany\(/, gate: "kv" },
-  { feature: "list", status: "supported", pattern: /\.list\(/, gate: "kv" },
+  { feature: "getMany", status: "supported", pattern: /getMany(<[^()]*>)?\(/, gate: "kv" },
+  { feature: "list", status: "supported", pattern: /\.list(<[^()]*>)?\(/, gate: "kv" },
 ];
 
 // Multi-line on purpose: deno.json arrays often span lines. Applied to config files only.
@@ -247,11 +248,12 @@ function parseArgs(args: string[]): { root: string; json: boolean } | null {
   return { root: positional[0], json };
 }
 
-if (import.meta.main) {
-  const parsed = parseArgs(Deno.args);
+/** CLI entry, shared by `cli/scan.ts <dir>` and `cli/main.ts scan <dir>`. Returns the exit code. */
+export async function scanMain(args: string[]): Promise<number> {
+  const parsed = parseArgs(args);
   if (!parsed) {
     console.error("usage: deno run --allow-read cli/scan.ts <dir> [--json]");
-    Deno.exit(2);
+    return 2;
   }
   let report: Report;
   try {
@@ -260,9 +262,12 @@ if (import.meta.main) {
     console.error(
       `scan failed: ${err instanceof Error ? err.message : String(err)}`,
     );
-    Deno.exit(2);
+    return 2;
   }
   console.log(
     parsed.json ? JSON.stringify(report, null, 2) : toMarkdown(report),
   );
+  return 0;
 }
+
+if (import.meta.main) Deno.exit(await scanMain(Deno.args));

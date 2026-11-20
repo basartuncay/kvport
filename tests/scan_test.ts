@@ -178,3 +178,28 @@ Deno.test("CLI prints one line when no Deno KV usage is found", async () => {
     assert.equal(r.stdout.trim().split("\n").length, 1);
   });
 });
+
+Deno.test("cli/main.ts scan prints the same report as cli/scan.ts", async () => {
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ["run", "--allow-read", `${import.meta.dirname}/../cli/main.ts`, "scan", FIXTURES, "--json"],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assert.equal(out.code, 0);
+  assert.deepEqual(keys(JSON.parse(new TextDecoder().decode(out.stdout)) as Report), EXPECTED);
+});
+
+Deno.test("finds calls with type arguments", async () => {
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(
+      `${dir}/a.ts`,
+      "kv.watch<[Deno.KvU64]>([k]);\nkv.getMany<[A, B]>([k]);\nkv.list<Link>({ prefix: [] });\n",
+    );
+    assert.deepEqual(keys(await scan(dir)), [
+      "a.ts:1 KvU64 supported",
+      "a.ts:1 watch supported",
+      "a.ts:2 getMany supported",
+      "a.ts:3 list supported",
+    ]);
+  });
+});

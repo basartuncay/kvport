@@ -126,9 +126,10 @@ npm ci                                       # once; deno test needs node_module
 deno test -A --unstable-kv tests/            # oracle + Deno-side unit tests
 npx vitest run                               # workerd
 bash scripts/e2e.sh                          # 5000 entries end to end
+bash examples/shortlinks/test.sh             # demo app: one spec on Deno and on workerd
 ```
 
-Results on 2026-11-20: `deno test` 258 passed, 0 failed (152 conformance cases plus codec, CLI, scanner and cron tests); `npx vitest run` 207 passed (152 conformance cases plus Durable Object, queue-delivery, watch, cron and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
+Results on 2026-11-20: `deno test` 261 passed, 0 failed (152 conformance cases plus codec, CLI, scanner and cron tests); `npx vitest run` 210 passed (152 conformance cases plus Durable Object, queue-delivery, watch, cron and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
 
 `scripts/e2e.sh` seeds 5000 entries into a Deno KV file, exports, imports into `wrangler dev --local`, and compares SHA-256 digests of both sides. It then corrupts one line of the file and checks that `verify` exits non-zero.
 
@@ -157,7 +158,7 @@ Results on 2026-11-20: `deno test` 258 passed, 0 failed (152 conformance cases p
 ```
 src/        client, Durable Object, codecs, admin routes
 cli/        export, import, verify, scan, cron extract
-examples/   a minimal worker
+examples/   a minimal worker; shortlinks/: a Deno Deploy app and the same app on Workers (MIGRATION.md)
 tests/      conformance cases, workerd and Deno tests
 scripts/    seed and e2e
 ```

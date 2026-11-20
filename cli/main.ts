@@ -15,9 +15,8 @@ Token: env KVPORT_ADMIN_TOKEN (import, verify --url).`;
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === "scan") {
-    Deno.args.splice(0, Deno.args.length, ...rest); // scan.ts reads Deno.args
-    await import("./scan.ts");
-    return 0;
+    const { scanMain } = await import("./scan.ts");
+    return scanMain(rest);
   }
   if (cmd === "cron") {
     const { cronMain } = await import("./cron.ts");

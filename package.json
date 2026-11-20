@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test:workerd": "vitest run",
-    "test:deno": "deno test -A --unstable-kv tests/"
+    "test:deno": "deno test -A --unstable-kv tests/",
+    "test:shortlinks": "bash examples/shortlinks/test.sh"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.23.0",
