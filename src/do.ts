@@ -296,7 +296,7 @@ export class KvPortDO extends DurableObject {
     );
     let ok = false;
     try {
-      await job.handler({ name, env: this.env as Record<string, unknown>, kv: new KvPort(this as unknown as KvPortStub) });
+      await job.handler({ name, env: this.env as unknown as Record<string, unknown>, kv: new KvPort(this as unknown as KvPortStub) });
       ok = true;
     } catch (err) {
       // class name only, as for queue handlers

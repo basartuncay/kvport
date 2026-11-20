@@ -1,5 +1,6 @@
 // Deno.cron on workerd: dispatch by trigger string, no overlap per name, retries by alarm per backoffSchedule.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
+import { inDO } from "./helpers.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { cron } from "../src/cron.ts";
 import { CRON_LEASE_MS, type KvPortDO } from "../src/do.ts";
@@ -8,11 +9,11 @@ type Stub = DurableObjectStub<KvPortDO>;
 type Row = { name: string; lease: number; retry_at: number | null; attempt: number };
 const fresh = () => env.KVPORT.get(env.KVPORT.idFromName(crypto.randomUUID())) as unknown as Stub;
 const row = (stub: Stub, name: string) =>
-  runInDurableObject(stub, (_i, s) => s.storage.sql.exec("SELECT * FROM cron WHERE name = ?", name).toArray()[0] as Row | undefined);
-const run = (stub: Stub, name: string) => runInDurableObject(stub, (inst) => inst.cronRun(name));
+  inDO(stub, (_i, s) => s.storage.sql.exec("SELECT * FROM cron WHERE name = ?", name).toArray()[0] as Row | undefined);
+const run = (stub: Stub, name: string) => inDO(stub, (inst) => inst.cronRun(name));
 /** Makes pending retries due and runs the alarm in-object. */
 const alarm = (stub: Stub) =>
-  runInDurableObject(stub, async (inst, s) => {
+  inDO(stub, async (inst, s) => {
     s.storage.sql.exec("UPDATE cron SET retry_at = 0 WHERE retry_at IS NOT NULL");
     await inst.alarm();
   });
@@ -76,11 +77,11 @@ it("an expired lease (isolate died mid-run) no longer blocks", async () => {
   const n = uid();
   cron.register(n, "* * * * *", { signal: ac.signal }, () => {});
   const stub = fresh();
-  await runInDurableObject(stub, (_i, s) => {
+  await inDO(stub, (_i, s) => {
     s.storage.sql.exec("INSERT INTO cron VALUES (?, ?, NULL, 0)", n, Date.now() + CRON_LEASE_MS);
   });
   expect(await run(stub, n)).toBe("skipped");
-  await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec("UPDATE cron SET lease = ?", Date.now() - 1));
+  await inDO(stub, (_i, s) => void s.storage.sql.exec("UPDATE cron SET lease = ?", Date.now() - 1));
   expect(await run(stub, n)).toBe("ok");
   ac.abort();
 });
@@ -101,7 +102,7 @@ it("failed runs are retried by the alarm after each backoff interval, then given
   expect(r.attempt).toBe(1);
   expect(r.retry_at! - t).toBeGreaterThanOrEqual(1000);
   expect(r.retry_at! - t).toBeLessThan(1500);
-  expect(await runInDurableObject(stub, (_i, s) => s.storage.getAlarm())).toBe(r.retry_at);
+  expect(await inDO(stub, (_i, s) => s.storage.getAlarm())).toBe(r.retry_at);
 
   const t2 = Date.now();
   await alarm(stub); // retry 1 fails -> retry 2 in 60 s
@@ -152,10 +153,10 @@ it("a retry succeeds and resets the counter; a scheduled run supersedes a pendin
 it("a pending retry for a job that is no longer registered is dropped", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const stub = fresh();
-  await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec("INSERT INTO cron VALUES ('gone', 0, 5, 1)"));
+  await inDO(stub, (_i, s) => void s.storage.sql.exec("INSERT INTO cron VALUES ('gone', 0, 5, 1)"));
   await alarm(stub);
   expect((await row(stub, "gone"))!.retry_at).toBe(null);
-  expect(await runInDurableObject(stub, (_i, s) => s.storage.getAlarm())).toBe(null);
+  expect(await inDO(stub, (_i, s) => s.storage.getAlarm())).toBe(null);
 });
 
 const until = async (cond: () => boolean) => {
@@ -180,7 +181,7 @@ it("an overrun run does not release the lease of the run that took over after it
   const stub = fresh();
   const r1 = run(stub, n);
   await until(() => gates.length === 1);
-  await runInDurableObject(stub, (_i, s) => void s.storage.sql.exec("UPDATE cron SET lease = ?", Date.now() - 1));
+  await inDO(stub, (_i, s) => void s.storage.sql.exec("UPDATE cron SET lease = ?", Date.now() - 1));
   const r2 = run(stub, n);
   await until(() => gates.length === 2);
   gates[0]();
@@ -204,10 +205,10 @@ it("a retry made not-due during the retry loop waits for its new backoff", async
     throw new Error("b");
   });
   const stub = fresh();
-  await runInDurableObject(stub, (_i, s) => {
+  await inDO(stub, (_i, s) => {
     s.storage.sql.exec("INSERT INTO cron VALUES (?, 0, 0, 0), (?, 0, 1, 0)", a, b);
   });
-  const alarmDone = runInDurableObject(stub, (inst) => inst.alarm());
+  const alarmDone = inDO(stub, (inst) => inst.alarm());
   await until(() => gates.length === 1); // a's retry runs; b's retry is in the loop's list
   expect(await run(stub, b)).toBe("failed"); // scheduled run: b's next retry is 60 s away
   gates[0]();
@@ -225,12 +226,12 @@ it("cron retries stop at the alarm budget, keep retry_at (also while running) an
   let bCalls = 0;
   cron.register(b, "* * * * *", { signal: ac.signal }, () => void bCalls++);
   const stub = fresh();
-  await runInDurableObject(stub, (inst, s) => {
+  await inDO(stub, (inst, s) => {
     (inst as unknown as { alarmBudgetMs: number }).alarmBudgetMs = 100;
     s.storage.sql.exec("INSERT INTO cron VALUES (?, 0, 0, 0), (?, 0, 1, 0)", a, b);
   });
   // read b's state in the same event as the alarm: the re-armed alarm cannot fire in between
-  const alarmDone = runInDurableObject(stub, async (inst, s) => {
+  const alarmDone = inDO(stub, async (inst, s) => {
     await inst.alarm();
     return [bCalls, s.storage.sql.exec("SELECT retry_at FROM cron WHERE name = ?", b).one().retry_at];
   });

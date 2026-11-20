@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "test:workerd": "vitest run",
     "test:deno": "deno test -A --unstable-kv tests/",
     "test:shortlinks": "bash examples/shortlinks/test.sh"

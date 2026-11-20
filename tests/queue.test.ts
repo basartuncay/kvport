@@ -2,7 +2,8 @@
 // (so the real alarm never fires during a test) and `step()` makes waiting messages due, runs the
 // alarm handler in-object and then parks the rest 1e9 ms ahead. Gaps are read back with a small
 // tolerance (`near`) because the clock moves a few ms during a run.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
+import { inDO } from "./helpers.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { openKv } from "../src/client.ts";
 import { KvU64 } from "../src/codec/kvu64.ts";
@@ -18,12 +19,12 @@ const fresh = (ns: DurableObjectNamespace = env.KVPORT_Q) => {
   return { kv: openKv(ns, name), stub: ns.get(ns.idFromName(name)) as unknown as Stub };
 };
 const sql = <T = Record<string, unknown>>(stub: Stub, q: string, ...args: unknown[]) =>
-  runInDurableObject(stub, (_i, s) => s.storage.sql.exec(q, ...args).toArray() as T[]);
+  inDO(stub, (_i, s) => s.storage.sql.exec(q, ...args).toArray() as T[]);
 const count = async (stub: Stub) => (await sql<{ n: number }>(stub, "SELECT n FROM qmeta"))[0].n;
 
 /** One alarm run. Returns waiting messages with `gap` = ms from the run until they are due, and the next alarm. */
 const step = (stub: Stub) =>
-  runInDurableObject(stub, async (inst, s) => {
+  inDO(stub, async (inst, s) => {
     s.storage.sql.exec("UPDATE queue SET ts = 0 WHERE leased = 0 AND ts >= ?", PARK);
     s.storage.sql.exec("UPDATE queue SET ts = 0 WHERE leased = 0 AND ts > 0 AND ts < ?", PARK);
     const t = Date.now();
@@ -52,7 +53,7 @@ it("delay: the alarm is set for the due time", async () => {
   const { kv, stub } = fresh();
   const t = Date.now();
   await kv.enqueue({ id: "later" }, LATER);
-  const alarm = await runInDurableObject(stub, (_i, s) => s.storage.getAlarm());
+  const alarm = await inDO(stub, (_i, s) => s.storage.getAlarm());
   expect(alarm! - t).toBeGreaterThanOrEqual(60_000);
   expect(alarm! - t).toBeLessThan(62_000);
   expect((await kv.get(["done", "later"])).versionstamp).toBe(null);
@@ -207,7 +208,7 @@ it("the object re-checks enqueue types: a string delay or backoff interval is re
 it("an alarm run stops delivering at 70 % of its wall-clock budget and re-arms at once", async () => {
   const { kv, stub } = fresh();
   for (let i = 0; i < 5; i++) await kv.enqueue({ id: `slow${i}`, sleep: 400 }, LATER);
-  await runInDurableObject(stub, (inst) => void ((inst as unknown as { alarmBudgetMs: number }).alarmBudgetMs = 1000));
+  await inDO(stub, (inst) => void ((inst as unknown as { alarmBudgetMs: number }).alarmBudgetMs = 1000));
   const s = await step(stub); // deadline 700 ms: the second delivery ends at ~800 ms
   expect(s.rows).toHaveLength(3);
   expect(s.alarm!).toBeLessThan(1000); // gap from the run's start: re-armed for its end (~800 ms), the rest are due

@@ -21,7 +21,7 @@ const click = (h: Harness, slug: string, referer?: string) =>
   h.fetch(new Request(`${BASE}/${slug}`, { headers: referer ? { referer } : {}, redirect: "manual" }));
 const stats = async (h: Harness, slug: string) => {
   const r = await h.fetch(new Request(`${BASE}/api/links/${slug}`));
-  return { status: r.status, body: await r.json() };
+  return { status: r.status, body: (await r.json()) as { clicks: number; visits: number; referers: Record<string, number> } };
 };
 async function until(f: () => Promise<boolean>, ms = 5000) {
   for (const t = Date.now(); Date.now() - t < ms; await sleep(25)) if (await f()) return;
@@ -30,7 +30,7 @@ async function until(f: () => Promise<boolean>, ms = 5000) {
 async function create(h: Harness, body: Record<string, unknown>): Promise<string> {
   const r = await post(h, body);
   assert.equal(r.status, 201, "create");
-  return (await r.json()).slug;
+  return ((await r.json()) as { slug: string }).slug;
 }
 
 export const cases: Case[] = [

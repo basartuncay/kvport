@@ -1,6 +1,7 @@
 // kv.watch on workerd: cleanup, limits, fan-out, reconnect and the non-commit write paths
 // (expiry sweep, queue dead letters, import). Deno-observable behaviour is in conformance/cases/watch.ts.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
+import { inDO } from "./helpers.ts";
 import { expect, it } from "vitest";
 import { openKv } from "../src/client.ts";
 import { encodeKey } from "../src/codec/key.ts";
@@ -15,9 +16,9 @@ const fresh = (ns: DurableObjectNamespace = env.KVPORT) => {
   const name = crypto.randomUUID();
   return { kv: openKv(ns, name), stub: ns.get(ns.idFromName(name)) as unknown as Stub };
 };
-const sockets = (stub: Stub) => runInDurableObject(stub, (_i, s) => s.getWebSockets().length);
+const sockets = (stub: Stub) => inDO(stub, (_i, s) => s.getWebSockets().length);
 const rows = (stub: Stub) =>
-  runInDurableObject(stub, (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM watch").one().n);
+  inDO(stub, (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM watch").one().n);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(f: () => Promise<boolean>, ms = 3000) {
   for (const t = Date.now(); Date.now() - t < ms; await sleep(20)) if (await f()) return;
@@ -101,7 +102,7 @@ it("reconnects after a dropped socket and delivers the change made while it was 
   const { kv, stub } = fresh();
   const r = kv.watch([["a"]]).getReader() as Reader;
   await next(r);
-  await runInDurableObject(stub, (_i, s) => s.getWebSockets()[0].close(1011, "gone"));
+  await inDO(stub, (_i, s) => s.getWebSockets()[0].close(1011, "gone"));
   const res = await kv.set(["a"], "while away");
   expect((await next(r))[0]).toEqual({ key: ["a"], value: "while away", versionstamp: res.versionstamp });
   await until(async () => (await sockets(stub)) === 1 && (await rows(stub)) === 1);
@@ -113,7 +114,7 @@ it("a reconnect without changes does not emit again", async () => {
   await kv.set(["a"], 1);
   const r = kv.watch([["a"]]).getReader() as Reader;
   await next(r);
-  await runInDurableObject(stub, (_i, s) => s.getWebSockets()[0].close(1011, "gone"));
+  await inDO(stub, (_i, s) => s.getWebSockets()[0].close(1011, "gone"));
   await until(async () => (await sockets(stub)) === 1 && (await rows(stub)) === 1);
   const res = await kv.set(["a"], 2);
   expect((await next(r))[0].versionstamp).toBe(res.versionstamp);
@@ -125,7 +126,7 @@ it("the expiry sweep emits null", async () => {
   await kv.set(["e"], 1, { expireIn: 60_000 });
   const r = kv.watch([["e"]]).getReader() as Reader;
   expect((await next(r))[0].value).toBe(1);
-  await runInDurableObject(stub, async (inst, s) => {
+  await inDO(stub, async (inst, s) => {
     s.storage.sql.exec("UPDATE kv SET expires = 1");
     await inst.alarm();
   });
@@ -138,7 +139,7 @@ it("a queue dead-letter write to keysIfUndelivered emits", async () => {
   const r = kv.watch([["dl"]]).getReader() as Reader;
   await next(r);
   await kv.enqueue({ id: "x", fail: 99 }, { delay: 60_000, backoffSchedule: [], keysIfUndelivered: [["dl"]] });
-  await runInDurableObject(stub, async (inst, s) => {
+  await inDO(stub, async (inst, s) => {
     s.storage.sql.exec("UPDATE queue SET ts = 0");
     await inst.alarm();
   });
@@ -150,7 +151,7 @@ it("an admin import emits", async () => {
   const { kv, stub } = fresh();
   const r = kv.watch([["imp"]]).getReader() as Reader;
   await next(r);
-  await runInDurableObject(stub, (inst) =>
+  await inDO(stub, (inst) =>
     inst.importBatch([{ k: encodeKey(["imp"]).slice().buffer as ArrayBuffer, v: encodeValue("in") }]));
   expect((await next(r))[0].value).toBe("in");
   await r.cancel();

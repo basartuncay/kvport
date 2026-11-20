@@ -18,15 +18,15 @@ const expired = (l: Link, now = Date.now()) => l.expiresAt !== null && l.expires
 const randomSlug = () => Array.from(crypto.getRandomValues(new Uint8Array(7)), (b) => ALPHABET[b % 64]).join("");
 
 async function create(kv: KvPort, req: Request): Promise<Response> {
-  const body = await req.json().catch(() => null);
+  const body = (await req.json().catch(() => null)) as { url?: string; slug?: string; ttlMs?: number } | null;
   let url: URL;
   try {
-    url = new URL(body?.url);
+    url = new URL(body?.url ?? "");
   } catch {
     return json({ error: "invalid url" }, 400);
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return json({ error: "invalid url" }, 400);
-  const { slug, ttlMs } = body;
+  const { slug, ttlMs } = body!; // url parsed above, so body is an object
   if (slug !== undefined && (typeof slug !== "string" || !SLUG.test(slug) || slug === "api")) {
     return json({ error: "invalid slug" }, 400);
   }

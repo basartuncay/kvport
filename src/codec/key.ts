@@ -17,7 +17,7 @@ const BYTES = 0x01,
 const DOUBLE = 0x21, FALSE = 0x26, TRUE = 0x27, ESCAPE = 0xff;
 
 const te = new TextEncoder();
-const td = new TextDecoder("utf-8", { fatal: true });
+const td = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 function escapeInto(out: number[], bytes: Uint8Array) {
   for (const b of bytes) {
