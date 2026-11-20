@@ -268,7 +268,9 @@ export class KvListIterator<T = unknown> implements AsyncIterableIterator<KvEntr
       readKey(sel.prefix);
       if (sel.start) {
         const s = readKey(sel.start);
-        if (compareBytes(s, start) < 0 || compareBytes(s, end) > 0) throw new TypeError("Start key is not in the keyspace defined by prefix");
+        if (compareBytes(s, start) < 0 || compareBytes(s, end) > 0) {
+          throw new TypeError("Start key is not in the keyspace defined by prefix");
+        }
         start = s;
       }
       if (sel.end) {

@@ -70,7 +70,11 @@ function deepEqual(a: any, b: any): boolean {
 }
 
 const show = (v: unknown) => {
-  try { return JSON.stringify(v, (_, x) => typeof x === "bigint" ? `${x}n` : x); } catch { return String(v); }
+  try {
+    return JSON.stringify(v, (_, x) => typeof x === "bigint" ? `${x}n` : x);
+  } catch {
+    return String(v);
+  }
 };
 
 export const assert: Assert = {
@@ -83,7 +87,11 @@ export const assert: Assert = {
     if (!value) throw new Error(msg ?? "expected truthy");
   },
   async rejects(fn, msg) {
-    try { await fn(); } catch { return; }
+    try {
+      await fn();
+    } catch {
+      return;
+    }
     throw new Error(msg ?? "expected rejection");
   },
 };

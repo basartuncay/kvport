@@ -46,7 +46,10 @@ export const queue: Case[] = [
         assert.equal((await kv.enqueue("x", { backoffSchedule })).ok, true, JSON.stringify(backoffSchedule));
       }
       assert.equal(
-        await typeError(() => kv.enqueue("x", { backoffSchedule: [1, 2, 3, 4, 5, 6] }), /^Invalid backoffSchedule, max 5 intervals allowed$/),
+        await typeError(
+          () => kv.enqueue("x", { backoffSchedule: [1, 2, 3, 4, 5, 6] }),
+          /^Invalid backoffSchedule, max 5 intervals allowed$/,
+        ),
         "",
       );
       for (const bad of [[-1], [3600001], [1, NaN]]) {

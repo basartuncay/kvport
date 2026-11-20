@@ -1,11 +1,12 @@
-import type { Case, Ctx, KvLike } from "../harness.ts";
+import type { Assert, Case, Ctx, KvLike } from "../harness.ts";
 
 async function rt(kv: KvLike, v: unknown) {
   await kv.set(["v"], v);
   return (await kv.get(["v"])).value;
 }
 
-const mk = (name: string, v: () => unknown, extra?: (got: any, assert: any) => void): Case => ({
+// deno-lint-ignore no-explicit-any -- callers probe arbitrary shapes of the round-tripped value
+const mk = (name: string, v: () => unknown, extra?: (got: any, assert: Assert) => void): Case => ({
   name: `values: round-trip ${name}`,
   async fn(kv, assert) {
     const input = v();
@@ -74,7 +75,7 @@ export const values: Case[] = [
       assert.ok(Object.hasOwn(got, "__proto__"), "own __proto__ lost");
       assert.equal(Object.getPrototypeOf(got), Object.prototype);
       assert.equal(got.polluted, undefined);
-      assert.equal(({} as any).polluted, undefined);
+      assert.equal(({} as Record<string, unknown>).polluted, undefined);
       assert.equal(got.x, 1);
     },
   },
@@ -91,7 +92,7 @@ export const values: Case[] = [
   {
     name: "values: shared and circular references survive",
     async fn(kv, assert) {
-      const o: any = { n: 1 };
+      const o: { n: number; self?: unknown } = { n: 1 };
       o.self = o;
       const got = await rt(kv, o);
       assert.ok(got.self === got, "cycle lost");

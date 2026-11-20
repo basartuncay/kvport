@@ -4,7 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { type CronCall, extractCrons, FREE_PLAN_CRONS, triggerCrons } from "./cron_extract.ts";
 import { collect } from "./scan.ts";
 
-const IMPORT = /(?:import|export)\s[^"';]*?["'](\.{1,2}\/[^"']+)["']|import\s*["'](\.{1,2}\/[^"']+)["']|import\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+const IMPORT =
+  /(?:import|export)\s[^"';]*?["'](\.{1,2}\/[^"']+)["']|import\s*["'](\.{1,2}\/[^"']+)["']|import\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
 
 /**
  * The entry file and every file it reaches through relative imports, in visit order. Only files whose real path lies

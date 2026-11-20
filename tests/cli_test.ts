@@ -143,17 +143,12 @@ Deno.test("import: 4xx fails fast, 5xx retries, errors hide token", async () => 
     strictEqual(String(err.message).includes(TOKEN), false);
 
     let n = 0;
-    f = stubFetch(() => (++n < 3
-      ? new Response("x", { status: 503 })
-      : Response.json({ imported: 6 }))
-    );
+    f = stubFetch(() => (++n < 3 ? new Response("x", { status: 503 }) : Response.json({ imported: 6 })));
     await importFile(`${dir}/e.ndjson`, o);
     f.restore();
     strictEqual(f.calls.length, 3);
 
-    f = stubFetch(() =>
-      new Response("x", { status: 500 })
-    );
+    f = stubFetch(() => new Response("x", { status: 500 }));
     err = await importFile(`${dir}/e.ndjson`, o).catch((e) => e);
     f.restore();
     strictEqual(f.calls.length, 4);

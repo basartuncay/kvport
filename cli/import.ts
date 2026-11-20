@@ -139,14 +139,10 @@ export async function importFile(
       }
       if (attempt >= 3) {
         throw new Error(
-          `import failed after retries (${
-            status || "network"
-          }) after ${sent} entries`,
+          `import failed after retries (${status || "network"}) after ${sent} entries`,
         );
       }
-      await new Promise((r) =>
-        setTimeout(r, (opts.backoffMs ?? 500) * 2 ** attempt)
-      );
+      await new Promise((r) => setTimeout(r, (opts.backoffMs ?? 500) * 2 ** attempt));
     }
     sent += part.length;
     log(`imported ${sent}/${lines.length}`);

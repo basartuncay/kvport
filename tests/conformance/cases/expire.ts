@@ -49,12 +49,18 @@ export const expire: Case[] = [
   {
     name: "expire: expireIn too large rejects with TypeError and writes nothing",
     async fn(kv, assert) {
-      for (const run of [
-        () => kv.set(["big"], 1, { expireIn: Number.MAX_SAFE_INTEGER }),
-        () => kv.atomic().set(["big"], 1, { expireIn: 9e15 }).commit(),
-      ]) {
+      for (
+        const run of [
+          () => kv.set(["big"], 1, { expireIn: Number.MAX_SAFE_INTEGER }),
+          () => kv.atomic().set(["big"], 1, { expireIn: 9e15 }).commit(),
+        ]
+      ) {
         let err: unknown;
-        try { await run(); } catch (e) { err = e; }
+        try {
+          await run();
+        } catch (e) {
+          err = e;
+        }
         assert.ok(err instanceof TypeError, "expected TypeError");
         assert.ok(/expireIn is too large/.test((err as Error).message), (err as Error).message);
       }

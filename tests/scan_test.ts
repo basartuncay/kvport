@@ -27,9 +27,7 @@ const EXPECTED = [
 ];
 
 function keys(report: Report): string[] {
-  return report.findings.map((f) =>
-    `${f.file}:${f.line} ${f.feature} ${f.status}`
-  );
+  return report.findings.map((f) => `${f.file}:${f.line} ${f.feature} ${f.status}`);
 }
 
 async function runCli(args: string[]) {
@@ -73,9 +71,7 @@ Deno.test("counts files and findings per status", async () => {
 
 Deno.test("skips node_modules, dist and non-source files", async () => {
   const report = await scan(FIXTURES);
-  const skipped = report.findings.filter((f) =>
-    /^(node_modules|dist|docs)\//.test(f.file)
-  );
+  const skipped = report.findings.filter((f) => /^(node_modules|dist|docs)\//.test(f.file));
   assert.deepEqual(skipped, []);
 });
 

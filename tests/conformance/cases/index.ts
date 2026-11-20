@@ -11,4 +11,16 @@ import { limits } from "./limits.ts";
 import { queue } from "./queue.ts";
 import { watch } from "./watch.ts";
 
-export const cases: Case[] = [basic, ...crud, ...getmany, ...list, ...atomic, ...versionstamp, ...expire, ...values, ...limits, ...queue, ...watch];
+export const cases: Case[] = [
+  basic,
+  ...crud,
+  ...getmany,
+  ...list,
+  ...atomic,
+  ...versionstamp,
+  ...expire,
+  ...values,
+  ...limits,
+  ...queue,
+  ...watch,
+];

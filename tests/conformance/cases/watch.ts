@@ -168,6 +168,7 @@ export const watch: Case[] = [
   },
   {
     name: "watch: invalid keys throw TypeError synchronously",
+    // deno-lint-ignore require-await -- Case.fn must return a Promise
     async fn(kv, assert) {
       for (const keys of [[["x".repeat(3000)]], [[{}]]]) {
         let err: unknown;

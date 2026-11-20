@@ -217,7 +217,6 @@ export function toMarkdown(report: Report): string {
     `| info | ${s.info} |`,
   ];
 
-
   for (const status of STATUS_ORDER) {
     const group = report.findings.filter((f) => f.status === status);
     if (group.length === 0) continue;

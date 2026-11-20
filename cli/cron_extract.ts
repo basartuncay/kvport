@@ -130,9 +130,7 @@ export function extractCrons(file: string, text: string): CronCall[] {
       call.cron = r.cron;
       call.warnings = r.warnings;
     } catch (e) {
-      call.error = e instanceof NotStatic
-        ? "name or schedule is not a literal; write the trigger by hand"
-        : (e as Error).message;
+      call.error = e instanceof NotStatic ? "name or schedule is not a literal; write the trigger by hand" : (e as Error).message;
     }
   }
   return out;

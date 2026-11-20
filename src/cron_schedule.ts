@@ -131,7 +131,9 @@ export function parseCron(input: string): { cron: string; warnings: string[] } {
     warnings.push(`${cron}: wraparound range '${w}' (${deno}Cloudflare's handling is not documented)`);
   }
   if (f[2] !== "*" && f[4] !== "*") {
-    warnings.push(`${cron}: day-of-month and day-of-week are both set (Deno runs when either matches; Cloudflare does not document this case)`);
+    warnings.push(
+      `${cron}: day-of-month and day-of-week are both set (Deno runs when either matches; Cloudflare does not document this case)`,
+    );
   }
   if (f[4] === "L") warnings.push(`${cron}: 'L' alone in day-of-week means Saturday in Deno; write SAT instead`);
   else if (/[LW#]/.test(f[2].replace(/^\*$/, "")) || /[L#]/.test(f[4])) {

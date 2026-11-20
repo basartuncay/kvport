@@ -68,15 +68,12 @@ const vl = (n: number) => {
   while (n >= 128) (n = Math.floor(n / 128), len++);
   return len;
 };
-const isSmi = (n: number) =>
-  Number.isInteger(n) && n >= -(2 ** 31) && n < 2 ** 31 && !Object.is(n, -0);
+const isSmi = (n: number) => Number.isInteger(n) && n >= -(2 ** 31) && n < 2 ** 31 && !Object.is(n, -0);
 const numSize = (
   n: number,
 ) => (isSmi(n) ? 1 + vl(n >= 0 ? 2 * n : -2 * n - 1) : 9);
 const bigSize = (b: bigint) => {
-  const bytes = b === 0n
-    ? 0
-    : 8 * Math.ceil((b < 0n ? -b : b).toString(16).length / 16);
+  const bytes = b === 0n ? 0 : 8 * Math.ceil((b < 0n ? -b : b).toString(16).length / 16);
   return vl(bytes * 2 + 1) + bytes;
 };
 const strSize = (s: string, pos: number) => {
@@ -84,8 +81,7 @@ const strSize = (s: string, pos: number) => {
   const n = s.length * 2;
   return ((pos + 1 + vl(n)) & 1) + 1 + vl(n) + n; // V8 pads two-byte strings to an even offset
 };
-const isIndex = (k: string) =>
-  /^(0|[1-9]\d*)$/.test(k) && Number(k) < 2 ** 32 - 1;
+const isIndex = (k: string) => /^(0|[1-9]\d*)$/.test(k) && Number(k) < 2 ** 32 - 1;
 
 // ---- base64 without Deno/node APIs ----
 function toB64(b: Uint8Array): string {
@@ -211,9 +207,7 @@ class Encoder {
       }
       const buf = this.enc(o.buffer);
       this.size += 3 + vl(o.byteOffset) + vl(o.byteLength);
-      const len = name === "DataView"
-        ? o.byteLength
-        : (o as unknown as { length: number }).length;
+      const len = name === "DataView" ? o.byteLength : (o as unknown as { length: number }).length;
       return ["V", name, buf, o.byteOffset, len];
     }
     if (o instanceof Error) {
@@ -239,13 +233,7 @@ class Encoder {
       const p = o.valueOf();
       const j = this.enc(p);
       this.size = before +
-        (typeof p === "string"
-          ? 1 + strSize(p, before + 1)
-          : typeof p === "bigint"
-          ? 1 + bigSize(p)
-          : typeof p === "number"
-          ? 9
-          : 1);
+        (typeof p === "string" ? 1 + strSize(p, before + 1) : typeof p === "bigint" ? 1 + bigSize(p) : typeof p === "number" ? 9 : 1);
       return ["O", j];
     }
     const SAB = (globalThis as { SharedArrayBuffer?: new () => object })
@@ -356,15 +344,7 @@ function dec(j: unknown, refs: unknown[]): unknown {
     case "u":
       return undefined;
     case "n":
-      return j[1] === "-0"
-        ? -0
-        : j[1] === "NaN"
-        ? NaN
-        : j[1] === "Infinity"
-        ? Infinity
-        : j[1] === "-Infinity"
-        ? -Infinity
-        : bad();
+      return j[1] === "-0" ? -0 : j[1] === "NaN" ? NaN : j[1] === "Infinity" ? Infinity : j[1] === "-Infinity" ? -Infinity : bad();
     case "b":
       return big(j[1]);
     case "r": {
@@ -419,29 +399,21 @@ function dec(j: unknown, refs: unknown[]): unknown {
     }
     case "B": {
       const bytes = fromB64(j[1]);
-      const b = j.length > 2
-        ? new ArrayBuffer(bytes.length, { maxByteLength: int(j[2]) })
-        : new ArrayBuffer(bytes.length);
+      const b = j.length > 2 ? new ArrayBuffer(bytes.length, { maxByteLength: int(j[2]) }) : new ArrayBuffer(bytes.length);
       new Uint8Array(b).set(bytes);
       refs.push(b);
       return b;
     }
     case "V": {
-      const C = typeof j[1] === "string" && Object.hasOwn(VIEWS, j[1])
-        ? VIEWS[j[1]]
-        : bad();
+      const C = typeof j[1] === "string" && Object.hasOwn(VIEWS, j[1]) ? VIEWS[j[1]] : bad();
       const slot = refs.push(undefined) - 1;
       const buf = dec(j[2], refs);
       if (!(buf instanceof ArrayBuffer)) bad();
       return (refs[slot] = new C(buf, int(j[3]), int(j[4])));
     }
     case "E": {
-      const C = typeof j[1] === "string" && j[1] in ERRORS
-        ? ERRORS[j[1]]
-        : bad();
-      const f = j[2] && typeof j[2] === "object" && !Array.isArray(j[2])
-        ? j[2] as Record<string, unknown>
-        : bad();
+      const C = typeof j[1] === "string" && j[1] in ERRORS ? ERRORS[j[1]] : bad();
+      const f = j[2] && typeof j[2] === "object" && !Array.isArray(j[2]) ? j[2] as Record<string, unknown> : bad();
       const e = new C();
       refs.push(e);
       if ("m" in f) hidden(e, "message", typeof f.m === "string" ? f.m : bad());

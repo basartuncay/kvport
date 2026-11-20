@@ -19,7 +19,7 @@ const json = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 
-const sha = async (s: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+const sha = (s: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
 
 async function authorized(req: Request, token: string): Promise<boolean> {
   const m = /^Bearer (.+)$/.exec(req.headers.get("authorization") ?? "");

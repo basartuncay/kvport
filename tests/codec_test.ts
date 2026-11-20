@@ -10,18 +10,12 @@ import {
   MAX_WRITE_KEY_BYTES,
   prefixRange,
 } from "../src/codec/key.ts";
-import {
-  decodeValue,
-  encodeValue,
-  MAX_VALUE_BYTES,
-  valueSize,
-} from "../src/codec/value.ts";
+import { decodeValue, encodeValue, MAX_VALUE_BYTES, valueSize } from "../src/codec/value.ts";
 import { KvU64 } from "../src/codec/kvu64.ts";
 
 // deno-lint-ignore no-explicit-any
 const core = (Deno as any)[(Deno as any).internal].core;
-const v8Size = (v: unknown) =>
-  core.serialize(v, { forStorage: true }).length as number;
+const v8Size = (v: unknown) => core.serialize(v, { forStorage: true }).length as number;
 const rt = (v: unknown) => decodeValue(encodeValue(v));
 
 async function oracle(v: unknown): Promise<unknown> {
@@ -350,8 +344,7 @@ Deno.test("value: size estimate equals V8 serialisation for common shapes", () =
 // ---------------- keys ----------------
 
 let seed = 0x2f6b1d;
-const rnd =
-  () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000);
+const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000);
 const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
 
 const STRINGS = [
@@ -409,17 +402,11 @@ const BYTES = [[], [0], [0, 0], [0, 255], [1], [255], [255, 255], [1, 2, 3]];
 function randomPart(): KvKeyPart {
   switch (Math.floor(rnd() * 5)) {
     case 0:
-      return rnd() < 0.8
-        ? pick(STRINGS)
-        : String.fromCharCode(Math.floor(rnd() * 0x3000));
+      return rnd() < 0.8 ? pick(STRINGS) : String.fromCharCode(Math.floor(rnd() * 0x3000));
     case 1:
-      return rnd() < 0.7
-        ? pick(NUMBERS)
-        : (rnd() - 0.5) * 2 ** Math.floor(rnd() * 80 - 40);
+      return rnd() < 0.7 ? pick(NUMBERS) : (rnd() - 0.5) * 2 ** Math.floor(rnd() * 80 - 40);
     case 2:
-      return rnd() < 0.7
-        ? pick(BIGINTS)
-        : BigInt(Math.floor((rnd() - 0.5) * 2 ** 40));
+      return rnd() < 0.7 ? pick(BIGINTS) : BigInt(Math.floor((rnd() - 0.5) * 2 ** 40));
     case 3:
       return new Uint8Array(pick(BYTES));
     default:
@@ -432,17 +419,14 @@ const KEYS: KvKeyPart[][] = [];
   const pool: KvKeyPart[][] = [];
   for (let i = 0; i < 600; i++) {
     // reuse earlier keys as prefixes so nested prefixes collide often
-    const base = pool.length && rnd() < 0.5
-      ? pick(pool).slice(0, 1 + Math.floor(rnd() * 3))
-      : [];
+    const base = pool.length && rnd() < 0.5 ? pick(pool).slice(0, 1 + Math.floor(rnd() * 3)) : [];
     while (base.length < 1 + Math.floor(rnd() * 4)) base.push(randomPart());
     pool.push(base.slice(0, 4));
   }
   KEYS.push(...pool);
 }
 
-const hex = (b: Uint8Array) =>
-  Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
 Deno.test("key: 600 random keys sort like Deno KV and round trip", async () => {
   const kv = await Deno.openKv(":memory:");
@@ -451,9 +435,7 @@ Deno.test("key: 600 random keys sort like Deno KV and round trip", async () => {
     const listed: Deno.KvKey[] = [];
     for await (const e of kv.list({ prefix: [] })) listed.push(e.key);
     const uniq = new Map(KEYS.map((k) => [hex(encodeKey(k)), k]));
-    const ours = [...uniq.values()].sort((a, b) =>
-      compareBytes(encodeKey(a), encodeKey(b))
-    );
+    const ours = [...uniq.values()].sort((a, b) => compareBytes(encodeKey(a), encodeKey(b)));
     equal(ours.length, listed.length);
     ok(listed.length >= 400, `only ${listed.length} distinct keys`);
     deepStrictEqual(ours, listed);
@@ -483,15 +465,11 @@ Deno.test("key: prefixRange selects exactly what list({prefix}) returns", async 
     ];
     const prefixes: KvKey[] = [
       [],
-      ...KEYS.slice(0, 60).map((k) =>
-        k.slice(0, 1 + Math.floor(rnd() * k.length))
-      ),
+      ...KEYS.slice(0, 60).map((k) => k.slice(0, 1 + Math.floor(rnd() * k.length))),
     ];
     for (const p of prefixes) {
       const { start, end } = prefixRange(p);
-      const ours = all.filter((b) =>
-        compareBytes(b, start) >= 0 && compareBytes(b, end) < 0
-      )
+      const ours = all.filter((b) => compareBytes(b, start) >= 0 && compareBytes(b, end) < 0)
         .sort(compareBytes).map(hex);
       const want: string[] = [];
       for await (const e of kv.list({ prefix: p as Deno.KvKey })) {
@@ -550,8 +528,7 @@ Deno.test("key: edge orderings", () => {
   }
   ok(Object.is(decodeKey(encodeKey([-0]))[0], -0));
   ok(Number.isNaN(decodeKey(encodeKey([NaN]))[0]));
-  const negNaN =
-    new Float64Array(new BigUint64Array([0xfff8000000000000n]).buffer)[0];
+  const negNaN = new Float64Array(new BigUint64Array([0xfff8000000000000n]).buffer)[0];
   deepStrictEqual(encodeKey([negNaN]), encodeKey([NaN])); // Deno stores one NaN
   deepStrictEqual(
     decodeKey(encodeKey([new Uint16Array([0x0102]) as unknown as Uint8Array])),

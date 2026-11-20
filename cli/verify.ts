@@ -36,9 +36,7 @@ export async function verify(file: string, opts: VerifyOpts): Promise<number> {
   const equal = local.count === other.count && local.sha256 === other.sha256;
   if (!equal) {
     log(
-      `MISMATCH\n file:  ${JSON.stringify(local)}\n other: ${
-        JSON.stringify(other)
-      }`,
+      `MISMATCH\n file:  ${JSON.stringify(local)}\n other: ${JSON.stringify(other)}`,
     );
     return 1;
   }

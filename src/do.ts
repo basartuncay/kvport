@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { decodeKey, MAX_READ_KEY_BYTES, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
-import { decodeValue, encodeValue, valueSize, MAX_VALUE_BYTES } from "./codec/value.ts";
+import { decodeValue, encodeValue, MAX_VALUE_BYTES, valueSize } from "./codec/value.ts";
 import { isKvU64, KvU64 } from "./codec/kvu64.ts";
 
 import { KvPort, MAX_BACKOFF_INTERVAL, MAX_BACKOFF_INTERVALS, MAX_QUEUE_DELAY, MAX_UNDELIVERED_KEYS, MAX_WATCH_KEYS } from "./client.ts";
@@ -403,6 +403,7 @@ export class KvPortDO extends DurableObject {
   protected watchLimits = { perDatabase: MAX_WATCHERS, perKey: MAX_WATCHERS_PER_KEY };
 
   /** WebSocket upgrade for kv.watch; the client then sends one watch request (see docs/watch.md). */
+  // deno-lint-ignore require-await -- DurableObject.fetch must return a Promise
   async fetch(req: Request): Promise<Response> {
     if (new URL(req.url).pathname !== "/watch" || req.headers.get("Upgrade") !== "websocket") {
       return new Response("Not found", { status: 404 });

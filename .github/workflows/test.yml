@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - run: deno lint
+      - run: deno fmt --check
       - run: npm ci
       - run: deno test -A --unstable-kv tests/
       - run: npx vitest run
