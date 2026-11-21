@@ -6,6 +6,10 @@ Deno Deploy is scheduled to shut down about six months after 2026-10-09 ([deno.c
 
 kvport puts a `Deno.Kv`-compatible API (get, getMany, set, delete, list, atomic check/set/delete/sum/min/max, versionstamps, `expireIn`, queues, watch) on a SQLite-backed Durable Object, whose storage is "transactional and strongly consistent" ([Cloudflare docs](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api)). A Deno CLI exports your existing KV to a file, imports it into the Worker and verifies the copy.
 
+## Why kvport
+
+Deno Deploy is going away and Deno KV goes with it. The Cloudflare product that looks like a replacement, Workers KV, is eventually consistent, so code that relies on `kv.atomic().check(...)` cannot move to it unchanged. kvport exists so that code can keep its API: the same calls, backed by a store that is strongly consistent. It is a migration path, not a new database, and it only covers what Deno KV does (see [COMPAT.md](COMPAT.md) for the differences).
+
 ## 60-second quickstart
 
 You need Deno, Node 22.12+ with wrangler (`.nvmrc` pins 24; `nvm use` is optional), and a Cloudflare account.
@@ -117,6 +121,26 @@ export default { scheduled: cron.dispatch /* , fetch ... */ };
 
 Limits, error types and every known difference: [COMPAT.md](COMPAT.md).
 
+## Tech stack
+
+- Cloudflare Workers and one SQLite-backed Durable Object per database. The Durable Object's alarm drives expiry, queue delivery and cron retries, and a hibernatable WebSocket carries `watch`.
+- TypeScript. The client and codecs in `src/` use no Deno or Node APIs, so the same code runs on Deno (the oracle) and in workerd.
+- Deno for the CLI (`export`, `import`, `verify`, `scan`, `cron extract`) and for the oracle tests; Node 22.12+ with wrangler for deploying and running workerd.
+- Tests: `deno test` and vitest with `@cloudflare/vitest-pool-workers` (versions pinned in `package.json`).
+
+## Architecture
+
+```
+Worker  --openKv(env.KVPORT)-->  KvPort client (src/client.ts)  --RPC-->  KvPortDO (src/do.ts, SQLite)
+CLI (Deno)  --NDJSON over HTTP, admin token-->  admin routes (/__kvport/import, /__kvport/digest)  -->  KvPortDO
+```
+
+- **Client** (`src/client.ts`): implements the `Deno.Kv` surface, checks arguments and limits the way the oracle does, and calls the Durable Object. Keys travel as `ArrayBuffer`.
+- **Codecs** (`src/codec/`): key encoding, value encoding and `KvU64`.
+- **Durable Object** (`src/do.ts`): the whole database lives in its SQLite storage. Queue messages, watch registrations and the cron lease are rows in the same database, and one alarm is armed for the earliest of the next expiry and the next due message.
+- **Queues, watch, cron**: design notes, with the Deno behaviour they copy, are in [docs/queues.md](docs/queues.md), [docs/watch.md](docs/watch.md) and [docs/cron.md](docs/cron.md).
+- **CLI and admin routes** (`cli/`, `src/admin.ts`): `export` reads a Deno KV through `list`, `import` posts batches to the admin route, `verify` compares SHA-256 digests of both sides.
+
 ## How it is tested
 
 The same conformance cases run against two targets: `Deno.openKv(":memory:")` on real Deno (the oracle) and kvport inside workerd. Where Deno's behaviour (key order, limits, error types) disagreed with my assumptions, the oracle won and the case encodes Deno's behaviour. There are 152 conformance cases (10 of them for queues, 13 for watch), and all 152 pass on both targets. Queue delivery is tested on workerd only (`tests/queue.test.ts`), since Deno delivers to `listenQueue` and kvport to an alarm; the Deno-side delivery facts are in [docs/queues.md](docs/queues.md). The watch transport (reconnect, limits, cleanup) is tested on workerd in `tests/watch.test.ts`.
@@ -153,6 +177,15 @@ Results on 2026-11-20: `deno test` 261 passed, 0 failed (152 conformance cases p
 - The CLI reads the token only from the environment. `--token` is rejected so it does not end up in shell history.
 - Export files are written with mode 0600. They contain your data; treat them like the database.
 
+## What I learned
+
+- Probe the real system before writing the spec. My assumptions about key order, limit errors and which errors throw synchronously were wrong in several places, so the Deno oracle became the spec and the conformance cases encode its behaviour ([docs/plans/quirks.md](docs/plans/quirks.md)).
+- Deno does not validate everything it seems to: `keysIfUndelivered` is accepted unchecked, so kvport had to choose its own limits and say so ([docs/queues.md](docs/queues.md)).
+- Platform limits shape the design: the 15-minute wall time of an alarm led to a delivery budget, and workerd rejects alarms after the year 2189 (`src/do.ts`, [docs/queues.md](docs/queues.md)).
+- Alarms fire for real under vitest-pool-workers, so a queue test that enqueues with no delay can race the test's own `runDurableObjectAlarm`. The tests enqueue with a delay and run the alarm themselves ([docs/plans/quirks.md](docs/plans/quirks.md)).
+- A hibernatable WebSocket suits `watch` better than a streamed response, because the Durable Object can sleep while nothing changes ([docs/watch.md](docs/watch.md)).
+- Say what is not verified. This is alpha and untested on a real Cloudflare account (see Limitations).
+
 ## Layout
 
 ```
@@ -163,4 +196,6 @@ tests/      conformance cases, workerd and Deno tests
 scripts/    seed and e2e
 ```
 
-License: MIT.
+## License
+
+MIT, see [LICENSE](LICENSE).
