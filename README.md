@@ -1,6 +1,6 @@
 # kvport
 
-Status: alpha, unpublished. Not tested on a real Cloudflare account.
+Status: alpha. Import, verify and the example Worker were checked once on a real Cloudflare account (2026-11-30, see Limitations).
 
 Deno Deploy is scheduled to shut down about six months after 2026-10-09 ([deno.com/blog/cloudflare](https://deno.com/blog/cloudflare)), so Deno KV data and `kv.atomic()` code need a new home. Workers KV is eventually consistent and "not ideal for applications where you need support for atomic operations" ([Cloudflare docs](https://developers.cloudflare.com/kv/concepts/how-kv-works)), so check-and-set code cannot move to it as is.
 
@@ -168,7 +168,7 @@ Results on 2026-11-20: `deno test` 261 passed, 0 failed (152 conformance cases p
 - `verify` compares the whole Durable Object with the file. Extra keys in the target, or an export made with `--prefix`, show up as a mismatch.
 - One Durable Object per database: 10 GB on Workers Paid, 1 GB on Free ([Cloudflare limits](https://developers.cloudflare.com/durable-objects/platform/limits)), and the throughput of a single object.
 - Tested against local Deno KV only. Remote KV Connect (`Deno.openKv("https://api.deno.com/v2/databases/<id>/connect")` with `DENO_KV_ACCESS_TOKEN`, per [docs.deno.com](https://docs.deno.com/deploy/reference/deno_kv)) uses the same `Deno.openKv` API, but I have not run an export against a real Deploy database.
-- Not tested on a real Cloudflare account, only workerd and `wrangler dev --local`.
+- Real Cloudflare check 2026-11-30: the shortlinks example deployed as a Worker on a real account (workers.dev, Durable Object with SQLite); 5000 links / 16,250 entries exported from Deno KV, imported in about 2 s, `verify` OK with equal SHA-256 digests on both sides, a corrupted copy rejected, admin route 401 with a wrong token; a migrated short link answered 302 and the click was counted through the queue (`onQueue` via the Durable Object alarm). Not covered on real Cloudflare: the cron trigger (scheduled for 03:00, not waited for) and `kv.watch`. The test Worker was deleted afterwards.
 
 ## Security notes
 
@@ -184,7 +184,7 @@ Results on 2026-11-20: `deno test` 261 passed, 0 failed (152 conformance cases p
 - Platform limits shape the design: the 15-minute wall time of an alarm led to a delivery budget, and workerd rejects alarms after the year 2189 (`src/do.ts`, [docs/queues.md](docs/queues.md)).
 - Alarms fire for real under vitest-pool-workers, so a queue test that enqueues with no delay can race the test's own `runDurableObjectAlarm`. The tests enqueue with a delay and run the alarm themselves ([docs/plans/quirks.md](docs/plans/quirks.md)).
 - A hibernatable WebSocket suits `watch` better than a streamed response, because the Durable Object can sleep while nothing changes ([docs/watch.md](docs/watch.md)).
-- Say what is not verified. This is alpha and untested on a real Cloudflare account (see Limitations).
+- Say what is not verified. This is alpha; one real-Cloudflare run so far, cron and watch only tested locally (see Limitations).
 
 ## Layout
 
