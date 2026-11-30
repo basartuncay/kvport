@@ -1,8 +1,11 @@
 # shortlinks: a Deno Deploy app moved to Workers with kvport
 
+> **Demo only: add authentication and rate limiting before deploying.** `POST /api/links` is public and unauthenticated, and
+> `GET /api/links/:slug` returns the collected referers.
+
 A small link shortener written for Deno Deploy (`deno/`), and the same app on a Cloudflare Worker (`worker/`). One behavioural spec
 (`spec.ts`, 8 cases) runs against both. Everything here ran locally on 2026-11-20 (Deno 2.9.8, Node 24, workerd via vitest-pool-workers 0.23
-and `wrangler dev --local`). Nothing was deployed.
+and `wrangler dev --local`). These runs did not deploy anything; a later check on a real Cloudflare account is described in the README.
 
 | Feature             | Deno KV use                                            | Worker (kvport)                                                                                       |
 | ------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
@@ -216,9 +219,10 @@ there was delivered by the alarm within a second.
    stopping writes and waiting for the queue, not just stopping writes.
 7. **The cron handler gets `kv` from its context** (`async ({ kv }) => ...`) instead of a module-level `kv`, and runs inside the `"default"`
    database's Durable Object. That fits here because the app uses only the default database.
-8. **The Worker code is not type-checked.** `deno check` has no Workers types (`DurableObjectNamespace`), and vitest does not type-check.
-   The tests exercise every route.
+8. **`deno check` cannot check the Worker code** (no Workers types such as `DurableObjectNamespace`) and vitest does not type-check it; the
+   repo's `npm run typecheck` (`tsc --noEmit`) does, because `tsconfig.json` includes `examples/shortlinks/worker`. The tests exercise every
+   route.
 9. Watch: the SSE stream belongs to the Worker request that opened it, which is what an SSE endpoint wants anyway. Not tested: real
    hibernation, or a browser disconnecting mid-stream on Cloudflare.
 10. The cron trigger was fired through `cron.dispatch` in the test, not by Cloudflare's scheduler or wrangler's `/cdn-cgi/handler/scheduled`
-    route. Not deployed, not run on a Cloudflare account.
+    route. The scheduler itself was not exercised in these runs.

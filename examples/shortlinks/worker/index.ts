@@ -1,3 +1,5 @@
+// DEMO ONLY: add authentication and rate limiting before deploying. POST /api/links is public and unauthenticated, and
+// GET /api/links/:slug returns the collected referers.
 // Cloudflare Worker entry point (was ../deno/main.ts). app.ts is the Deno app with Deno.Kv -> KvPort.
 import { handleAdmin } from "../../../src/admin.ts";
 import { cron, type KvPort, KvPortDO as Base, openKv } from "../../../src/index.ts";

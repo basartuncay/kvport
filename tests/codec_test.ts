@@ -546,6 +546,14 @@ Deno.test("key: byte-identical to denokv for known vectors", () => {
   equal(hex(encodeKey([-(2n ** 64n)])), "0bf6fe" + "ff".repeat(8));
 });
 
+Deno.test("key: a leading U+FEFF (BOM) in a string part survives the round trip", () => {
+  const key = ["\ufeffa"];
+  const bytes = encodeKey(key);
+  equal(hex(bytes), "02efbbbf6100");
+  deepStrictEqual(decodeKey(bytes), key);
+  equal(hex(encodeKey(decodeKey(bytes))), hex(bytes));
+});
+
 Deno.test("key: invalid key parts throw TypeError like Deno", async () => {
   const kv = await Deno.openKv(":memory:");
   try {

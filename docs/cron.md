@@ -20,7 +20,7 @@ export default {
 ```
 
 ```sh
-deno run -A cli/main.ts cron extract src/index.ts   # entry file (follows relative imports) or a directory
+deno run --allow-read cli/main.ts cron extract src/index.ts   # entry file (follows relative imports) or a directory
 ```
 
 ```json

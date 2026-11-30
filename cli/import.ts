@@ -1,5 +1,5 @@
 import { isBase64 } from "./digest.ts";
-import { decodeKey, MAX_WRITE_KEY_BYTES } from "../src/codec/key.ts";
+import { compareBytes, decodeKey, encodeKey, MAX_WRITE_KEY_BYTES } from "../src/codec/key.ts";
 import { decodeValue, MAX_VALUE_BYTES, valueSize } from "../src/codec/value.ts";
 
 export const MAX_BODY = 1024 * 1024;
@@ -52,7 +52,9 @@ export function validateNdjson(text: string): string[] {
       if (k.length === 0 || k.length > MAX_WRITE_KEY_BYTES) {
         return errors.push(`line ${n}: key size must be 1..${MAX_WRITE_KEY_BYTES} bytes`);
       }
-      decodeKey(k);
+      if (compareBytes(encodeKey(decodeKey(k)), k) !== 0) {
+        return errors.push(`line ${n}: key is not in canonical encoding`);
+      }
       if (valueSize(decodeValue(o.v)) > MAX_VALUE_BYTES) {
         return errors.push(`line ${n}: value too large (max ${MAX_VALUE_BYTES} bytes)`);
       }

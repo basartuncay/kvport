@@ -17,7 +17,8 @@ const BYTES = 0x01,
 const DOUBLE = 0x21, FALSE = 0x26, TRUE = 0x27, ESCAPE = 0xff;
 
 const te = new TextEncoder();
-const td = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+// ignoreBOM: true keeps a leading U+FEFF in the decoded string (Deno keeps it too)
+const td = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function escapeInto(out: number[], bytes: Uint8Array) {
   for (const b of bytes) {

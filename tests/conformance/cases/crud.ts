@@ -1,5 +1,5 @@
 import type { Case } from "../harness.ts";
-import { VS } from "./util.ts";
+import { collect, VS } from "./util.ts";
 
 export const crud: Case[] = [
   {
@@ -22,6 +22,14 @@ export const crud: Case[] = [
       const r = await kv.set(["a", "b"], "hello");
       const g = await kv.get(["a", "b"]);
       assert.equal(g, { key: ["a", "b"], value: "hello", versionstamp: r.versionstamp });
+    },
+  },
+  {
+    name: "crud: a leading U+FEFF in a string key part is kept by get and list",
+    async fn(kv, assert) {
+      await kv.set(["\ufeffa"], 1);
+      assert.equal((await kv.get(["\ufeffa"])).key, ["\ufeffa"]);
+      assert.equal((await collect(kv.list({ prefix: [] }))).map((e) => e.key), [["\ufeffa"]]);
     },
   },
   {

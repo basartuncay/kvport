@@ -1,4 +1,4 @@
-// Shared digest helper (quirks.md): SHA-256 over `k_base64 + "\t" + v + "\n"` per entry, in key order.
+// Shared digest helper (docs/internals.md): SHA-256 over `k_base64 + "\t" + v + "\n"` per entry, in key order.
 import { createHash } from "node:crypto";
 
 export interface Digest {
@@ -79,8 +79,8 @@ export function redactSource(source: string): string {
   try {
     const u = new URL(source);
     if (u.protocol === "http:" || u.protocol === "https:") {
-      return u.origin + u.pathname;
+      return u.origin; // the path holds the database id
     }
   } catch { /* local path */ }
-  return source;
+  return source.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || source; // base name only: no local directory names in the file
 }

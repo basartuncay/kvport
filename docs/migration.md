@@ -7,11 +7,11 @@ Prerequisites: Deno, Node 22.12+ (for wrangler), a Cloudflare account, this repo
 ## 1. Scan your code
 
 ```sh
-deno run -A --unstable-kv cli/main.ts scan ./my-app
-deno run -A --unstable-kv cli/main.ts scan ./my-app --json
+deno run --allow-read --unstable-kv cli/main.ts scan ./my-app
+deno run --allow-read --unstable-kv cli/main.ts scan ./my-app --json
 ```
 
-If it reports `Deno.cron`, it also prints the `triggers.crons` entries for `wrangler.jsonc` (or run `deno run -A cli/main.ts cron extract <entry>`); read its warnings, which flag schedules Cloudflare may read differently ([docs/cron.md](cron.md)). `watch` works as is from a Worker (limits in [COMPAT.md](../COMPAT.md#watch)). `enqueue` works as is; a `listenQueue` handler moves into `onQueue(value, kv)` of a `KvPortDO` subclass (see README). Messages still queued in Deno are not exported, so let the queue drain before the export.
+If it reports `Deno.cron`, it also prints the `triggers.crons` entries for `wrangler.jsonc` (or run `deno run --allow-read cli/main.ts cron extract <entry>`); read its warnings, which flag schedules Cloudflare may read differently ([docs/cron.md](cron.md)). `watch` works as is from a Worker (limits in [COMPAT.md](../COMPAT.md#watch)). `enqueue` works as is; a `listenQueue` handler moves into `onQueue(value, kv)` of a `KvPortDO` subclass (see README). Messages still queued in Deno are not exported, so let the queue drain before the export.
 
 ## 2. Deploy the Worker
 

@@ -1,3 +1,5 @@
+// DEMO ONLY: add authentication and rate limiting before deploying. GET / is unauthenticated and writes to the database
+// and enqueues a message on every request.
 import { type KvPort, openKv } from "../../src/client.ts";
 import { handleAdmin } from "../../src/admin.ts";
 import { cron, KvPortDO as Base } from "../../src/index.ts";

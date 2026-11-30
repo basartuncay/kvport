@@ -60,7 +60,21 @@ it("importBatch + digest are deterministic and match the fixed wire format", asy
     expect(() => o.importBatch(Array(501).fill(entries[0]))).toThrow(TypeError);
     expect(() => o.importBatch([{ k: new ArrayBuffer(0), v: "1" }])).toThrow(TypeError);
     expect(() => o.importBatch([{ k: entries[0].k, v: "{bad" }])).toThrow();
+    // non-canonical encodings of the integer 5 (canonical: 15 05) are rejected, the canonical one is not
+    for (const k of [[0x1d, 0x01, 0x05], [0x16, 0x00, 0x05]]) {
+      expect(() => o.importBatch([{ k: new Uint8Array(k).buffer, v: entries[0].v }])).toThrow(TypeError);
+    }
+    expect(o.importBatch([{ k: new Uint8Array([0x15, 0x05]).buffer, v: entries[0].v }])).toBe(1);
   });
+});
+
+it("a key part with a leading U+FEFF is listed and read back unchanged", async () => {
+  const { kv } = fresh();
+  await kv.set(["\ufeffadmin"], 1);
+  const listed = [];
+  for await (const e of kv.list({ prefix: [] })) listed.push(e.key);
+  expect(listed).toEqual([["\ufeffadmin"]]);
+  expect((await kv.get(["\ufeffadmin"])).key).toEqual(["\ufeffadmin"]);
 });
 
 it("SQL-injection-shaped keys and values round-trip as data", async () => {

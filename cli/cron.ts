@@ -1,11 +1,16 @@
 // kvport cron extract <entry>: prints wrangler `triggers.crons` for the Deno.cron calls reachable from <entry>
 // (a file, following relative imports, or a directory). Read-only, like scan: nothing is imported or run.
 import { dirname, join, resolve } from "node:path";
-import { type CronCall, extractCrons, FREE_PLAN_CRONS, triggerCrons } from "./cron_extract.ts";
-import { collect } from "./scan.ts";
+import { type CronCall, extractCrons, FREE_PLAN_CRONS, stripControl, triggerCrons } from "./cron_extract.ts";
+import { collect, MAX_BYTES } from "./scan.ts";
 
 const IMPORT =
   /(?:import|export)\s[^"';]*?["'](\.{1,2}\/[^"']+)["']|import\s*["'](\.{1,2}\/[^"']+)["']|import\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+
+/** File text, or null for a file over the size cap scan uses (a huge file is skipped, not read into memory). */
+async function readCapped(abs: string): Promise<string | null> {
+  return (await Deno.stat(abs)).size > MAX_BYTES ? null : await Deno.readTextFile(abs);
+}
 
 /**
  * The entry file and every file it reaches through relative imports, in visit order. Only files whose real path lies
@@ -20,11 +25,12 @@ async function reachable(entry: string): Promise<string[]> {
   const todo = [first];
   while (todo.length) {
     let f: string;
-    let text: string;
+    let text: string | null;
     try {
       f = await Deno.realPath(todo.shift()!);
       if (seen.has(f) || !f.startsWith(root)) continue;
-      text = await Deno.readTextFile(f);
+      text = await readCapped(f);
+      if (text === null) continue;
     } catch {
       continue; // e.g. a bare ".js" import of a ".ts" file that does not exist
     }
@@ -48,7 +54,10 @@ export async function extractEntry(entry: string): Promise<CronCall[]> {
     files = found.map((abs) => ({ abs, rel: abs.slice(dir.length) }));
   }
   const calls: CronCall[] = [];
-  for (const f of files) calls.push(...extractCrons(f.rel, await Deno.readTextFile(f.abs)));
+  for (const f of files) {
+    const text = await readCapped(f.abs);
+    if (text !== null) calls.push(...extractCrons(f.rel, text));
+  }
   return calls;
 }
 
@@ -62,7 +71,7 @@ export async function cronMain(args: string[]): Promise<number> {
   const crons = triggerCrons(calls);
   console.log(JSON.stringify({ triggers: { crons } }, null, 2));
   for (const c of calls) {
-    const where = `${c.file}:${c.line}`;
+    const where = `${stripControl(c.file)}:${c.line}`;
     console.error(c.cron ? `${where} "${c.name}" -> ${c.cron}` : `error: ${where}${c.name ? ` "${c.name}"` : ""}: ${c.error}`);
     for (const w of c.warnings) console.error(`warning: ${where} ${w}`);
   }

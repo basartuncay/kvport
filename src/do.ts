@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { decodeKey, MAX_READ_KEY_BYTES, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
+import { compareBytes, decodeKey, encodeKey, MAX_READ_KEY_BYTES, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
 import { decodeValue, encodeValue, MAX_VALUE_BYTES, valueSize } from "./codec/value.ts";
 import { isKvU64, KvU64 } from "./codec/kvu64.ts";
 
@@ -385,7 +385,8 @@ export class KvPortDO extends DurableObject {
     for (const e of entries) {
       if (!(e?.k instanceof ArrayBuffer) || typeof e.v !== "string") throw new TypeError("Invalid import entry");
       if (e.k.byteLength === 0 || e.k.byteLength > MAX_WRITE_KEY_BYTES) throw new TypeError("Invalid import key size");
-      decodeKey(new Uint8Array(e.k));
+      const kb = new Uint8Array(e.k);
+      if (compareBytes(encodeKey(decodeKey(kb)), kb) !== 0) throw new TypeError("Invalid import key encoding");
       if (valueSize(decodeValue(e.v)) > MAX_VALUE_BYTES) throw new TypeError("Invalid import value size");
     }
     const n = this.ctx.storage.transactionSync(() => {
@@ -508,7 +509,7 @@ export class KvPortDO extends DurableObject {
     ws.serializeAttachment(st);
   }
 
-  /** SHA-256 over `base64(k) \t v \n` of live entries in key order (format fixed in docs/plans/quirks.md). */
+  /** SHA-256 over `base64(k) \t v \n` of live entries in key order (format fixed in docs/internals.md). */
   async digest(): Promise<{ count: number; sha256: string }> {
     const now = Date.now();
     const ds = new crypto.DigestStream("SHA-256");

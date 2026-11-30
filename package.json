@@ -1,6 +1,11 @@
 {
   "name": "kvport",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/basartuncay/kvport"
+  },
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",

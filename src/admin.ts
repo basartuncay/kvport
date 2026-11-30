@@ -1,4 +1,4 @@
-import { decodeKey, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
+import { compareBytes, decodeKey, encodeKey, MAX_WRITE_KEY_BYTES } from "./codec/key.ts";
 import { decodeValue, MAX_VALUE_BYTES, valueSize } from "./codec/value.ts";
 import type { KvPortDO } from "./do.ts";
 
@@ -76,7 +76,7 @@ function parseLines(text: string): Parsed | "too-many" {
       const bin = atob(o.k);
       const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
       if (bytes.length === 0 || bytes.length > MAX_WRITE_KEY_BYTES) return { error: "invalid key size", line };
-      decodeKey(bytes);
+      if (compareBytes(encodeKey(decodeKey(bytes)), bytes) !== 0) return { error: "invalid key or value encoding", line }; // non-canonical
       if (valueSize(decodeValue(o.v)) > MAX_VALUE_BYTES) return { error: "value too large", line };
       entries.push({ k: bytes.buffer as ArrayBuffer, v: o.v });
     } catch {

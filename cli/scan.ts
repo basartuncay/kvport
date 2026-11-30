@@ -1,5 +1,5 @@
 // Read-only scanner for Deno KV usage. Regex over source text only: scanned code is never imported or run.
-import { type CronCall, extractCrons, triggerCrons } from "./cron_extract.ts";
+import { type CronCall, extractCrons, stripControl, triggerCrons } from "./cron_extract.ts";
 
 export type Status =
   | "supported"
@@ -84,7 +84,7 @@ const SKIP_DIRS = new Set([
 ]);
 const SOURCE_FILE = /\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$/;
 const CONFIG_FILES = new Set(["deno.json", "deno.jsonc"]);
-const MAX_BYTES = 2 * 1024 * 1024;
+export const MAX_BYTES = 2 * 1024 * 1024;
 const ATOMIC_WINDOW = 5;
 
 interface FileRef {
@@ -119,7 +119,7 @@ function scanText(file: string, text: string): Finding[] {
 
   lines.forEach((line, i) => {
     if (/\.atomic\(/.test(line)) lastAtomic = i;
-    const snippet = line.trim().slice(0, 120);
+    const snippet = stripControl(line.trim().slice(0, 120));
     for (const rule of RULES) {
       if (!rule.pattern.test(line)) continue;
       if (rule.gate === "kv" && !/kv/i.test(line)) continue;
@@ -145,7 +145,7 @@ function scanText(file: string, text: string): Finding[] {
         line,
         feature: "unstable-kv",
         status: "info",
-        snippet: lines[line - 1].trim().slice(0, 120),
+        snippet: stripControl(lines[line - 1].trim().slice(0, 120)),
       });
     }
   }
@@ -225,14 +225,14 @@ export function toMarkdown(report: Report): string {
     for (const f of group) {
       const hint = HINTS[f.feature] ? ` (suggest: ${HINTS[f.feature]})` : "";
       const snippet = f.snippet.replaceAll("`", "'");
-      out.push(`- \`${f.file}:${f.line}\` ${f.feature}${hint}: \`${snippet}\``);
+      out.push(`- \`${stripControl(f.file)}:${f.line}\` ${f.feature}${hint}: \`${snippet}\``);
     }
   }
   if (report.crons.length) {
     out.push("", "## Deno.cron triggers", "", "For wrangler.jsonc (same as `kvport cron extract`):", "", "```json");
     out.push(JSON.stringify({ triggers: { crons: triggerCrons(report.crons) } }, null, 2), "```", "");
     for (const c of report.crons) {
-      const where = `\`${c.file}:${c.line}\``;
+      const where = `\`${stripControl(c.file)}:${c.line}\``;
       out.push(c.cron ? `- ${where} "${c.name}" → \`${c.cron}\`` : `- ${where} not converted: ${c.error}`);
       for (const w of c.warnings) out.push(`  - warning: ${w.replaceAll("`", "'")}`);
     }

@@ -56,6 +56,9 @@ it("invalid lines give 400 with line number and write nothing", async () => {
   const bad = [
     '{"k":"!!!!","v":"x"}',
     JSON.stringify({ k: b64(new Uint8Array([0xff, 0xff])), v: encodeValue(1) }),
+    // non-canonical encodings of the integer 5 (canonical: 15 05)
+    JSON.stringify({ k: b64(new Uint8Array([0x1d, 0x01, 0x05])), v: encodeValue(1) }),
+    JSON.stringify({ k: b64(new Uint8Array([0x16, 0x00, 0x05])), v: encodeValue(1) }),
     JSON.stringify({ k: b64(encodeKey(["a"])), v: 5 }),
     JSON.stringify({ k: b64(encodeKey(["a"])), v: "garbage" }),
     "not json",

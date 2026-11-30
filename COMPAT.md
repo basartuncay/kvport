@@ -1,6 +1,6 @@
 # Compatibility with `Deno.Kv`
 
-Reference: Deno 2.9.8 with `Deno.openKv(":memory:")`. The oracle decides; where docs and the oracle disagreed, the oracle won. Source of the checks: `src/client.ts`, `docs/plans/quirks.md`.
+Reference: Deno 2.9.8 with `Deno.openKv(":memory:")`. The oracle decides; where docs and the oracle disagreed, the oracle won. Source of the checks: `src/client.ts`, `docs/internals.md`.
 
 ## Methods
 
@@ -120,12 +120,12 @@ Differences from Deno:
 
 ## Conformance cases
 
-152 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 152 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 152 passed), as of 2026-11-20. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 19), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 13) and cron dispatch, overlap and retries (`tests/cron.test.ts`, 8). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
+153 cases, all passing on both the oracle (`deno test -A --unstable-kv tests/deno_runner_test.ts`: 153 passed) and workerd (`npx vitest run tests/workerd.test.ts`: 153 passed), as of 2026-11-30. Queue delivery has its own workerd tests (`tests/queue.test.ts`, 19), since Deno delivers to `listenQueue` and kvport to an alarm; so do the watch transport, limits and cleanup (`tests/watch.test.ts`, 13) and cron dispatch, overlap and retries (`tests/cron.test.ts`, 8). Some files generate cases in a loop, so the per-file numbers below are runtime counts:
 
 | File | Cases |
 |---|---|
 | `basic.ts` | 1 |
-| `crud.ts` | 10 |
+| `crud.ts` | 11 |
 | `getmany.ts` | 7 |
 | `list.ts` | 31 |
 | `atomic.ts` | 28 |

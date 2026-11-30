@@ -161,6 +161,19 @@ Deno.test("Deno.cron needs a change: no STOP banner, the wrangler triggers are p
   assert.match(md, /listenQueue.*suggest: move the handler into onQueue/);
 });
 
+Deno.test("control characters from scanned lines are not printed", async () => {
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(`${dir}/a.ts`, "Deno.openKv(); // \x1b[2J\x1b]0;pwned\x07 end\n");
+    // deno-lint-ignore no-control-regex
+    const control = /[\x00-\x08\x0b-\x1f\x7f]/;
+    const report = await scan(dir);
+    assert.equal(report.findings[0].snippet, "Deno.openKv(); // [2J]0;pwned end");
+    assert.equal(control.test(toMarkdown(report)), false);
+    const r = await runCli([dir]);
+    assert.equal(control.test(r.stdout.replace(/\n/g, "")), false);
+  });
+});
+
 Deno.test("a cron call that is not a literal is listed as not converted", async () => {
   await withTempDir(async (dir) => {
     await Deno.writeTextFile(`${dir}/a.ts`, "Deno.cron('x', SCHED, f);\n");
@@ -201,5 +214,21 @@ Deno.test("finds calls with type arguments", async () => {
       "a.ts:2 getMany supported",
       "a.ts:3 list supported",
     ]);
+  });
+});
+
+Deno.test("control characters in file paths and deno.json snippets are not printed", async () => {
+  await withTempDir(async (dir) => {
+    await Deno.writeTextFile(`${dir}/a\x1b[31mred.ts`, "Deno.openKv();\n");
+    await Deno.writeTextFile(`${dir}/deno.json`, '{ "unstable": ["kv"], "x": "\x1b[2J" }\n');
+    const report = await scan(dir);
+    // deno-lint-ignore no-control-regex
+    const control = /[\x00-\x08\x0b-\x1f\x7f]/;
+    const md = toMarkdown(report);
+    assert.equal(control.test(md.replace(/\n/g, "")), false);
+    assert.match(md, /a\[31mred\.ts/);
+    assert.equal(report.findings.some((f) => f.feature === "unstable-kv"), true);
+    assert.equal(report.findings.some((f) => control.test(f.snippet)), false);
+    assert.equal(JSON.stringify(report).includes("\\u001b[31mred.ts"), true); // JSON keeps the real path, escaped
   });
 });

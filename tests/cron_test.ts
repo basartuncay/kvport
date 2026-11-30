@@ -1,7 +1,7 @@
 // Deno.cron schedule conversion and validation, checked against real Deno.cron (the oracle), plus `kvport cron extract`.
 import assert from "node:assert/strict";
 import { checkCronBackoff, checkCronName, type CronSchedule, parseCron, scheduleToString } from "../src/cron_schedule.ts";
-import { extractCrons, triggerCrons } from "../cli/cron_extract.ts";
+import { extractCrons, stripControl, triggerCrons } from "../cli/cron_extract.ts";
 import { extractEntry } from "../cli/cron.ts";
 
 const FIX = `${import.meta.dirname}/fixtures/cron`;
@@ -221,6 +221,47 @@ Deno.test("extract does not follow imports or symlinks out of the entry's direct
   }
 });
 
+Deno.test("extract: a __proto__ key stays plain data even where Object.prototype.__proto__ exists", async () => {
+  // Deno removes the __proto__ setter by default; --unstable-unsafe-proto restores it, as in other runtimes
+  const code = `import { extractCrons } from ${JSON.stringify(new URL("../cli/cron_extract.ts", import.meta.url).href)};
+    console.log(extractCrons("x.ts", 'Deno.cron("p", { __proto__: { minute: 5 } }, f);')[0].cron);`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--unstable-unsafe-proto", code], stdout: "piped", stderr: "piped" })
+    .output();
+  assert.equal(new TextDecoder().decode(o.stdout).trim(), "* * * * *");
+});
+
+Deno.test("extract skips files over 2 MiB, imported or in a directory", async () => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    const big = 'Deno.cron("big", "0 * * * *", () => {});\n' + " ".repeat(2 * 1024 * 1024);
+    await Deno.writeTextFile(`${tmp}/big.ts`, big);
+    await Deno.writeTextFile(`${tmp}/main.ts`, 'import "./big.ts";\nDeno.cron("small", "1 * * * *", () => {});');
+    assert.deepEqual((await extractEntry(`${tmp}/main.ts`)).map((c) => c.name), ["small"]);
+    assert.deepEqual((await extractEntry(tmp)).map((c) => c.name), ["small"]);
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+Deno.test("extract: control characters in a cron name are not printed", async () => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${tmp}/a.ts`, 'Deno.cron("a\x1b[31mred\x07", "0 * * * *", () => {});');
+    const calls = await extractEntry(`${tmp}/a.ts`);
+    assert.equal(calls[0].name, "a[31mred");
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", CLI, "cron", "extract", `${tmp}/a.ts`],
+      stdout: "piped",
+      stderr: "piped",
+    })
+      .output();
+    // deno-lint-ignore no-control-regex
+    assert.equal(/[\x00-\x08\x0b-\x1f\x7f]/.test(new TextDecoder().decode(o.stderr)), false);
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
 Deno.test("CLI: cron extract prints triggers.crons JSON, notes on stderr, exit 1 on unconverted calls", async () => {
   const run = async (...args: string[]) => {
     const o = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", CLI, ...args], stdout: "piped", stderr: "piped" })
@@ -237,4 +278,45 @@ Deno.test("CLI: cron extract prints triggers.crons JSON, notes on stderr, exit 1
   assert.equal(ok.code, 0);
   assert.equal((await run("cron")).code, 2);
   assert.equal((await run("cron", "extract")).code, 2);
+});
+
+Deno.test("extract: control characters in an error message are removed", () => {
+  const calls = extractCrons("a.ts", 'Deno.cron("a", { minute: { end: "\x1b[31m\u202e" } }, () => {});');
+  assert.equal(calls[0].cron, undefined);
+  assert.match(calls[0].error!, /^Invalid cron schedule: .*\[31m/); // the scanned value is in the message, without its controls
+  // deno-lint-ignore no-control-regex
+  assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(calls[0].error!), false);
+});
+
+Deno.test("extract: C1 and bidirectional controls are stripped", () => {
+  assert.equal(stripControl("a\x9bb\u202ec\u2066d\u2069e\tf"), "abcde\tf");
+});
+
+Deno.test("extract: control characters in file paths are not printed", async () => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${tmp}/d`);
+    await Deno.writeTextFile(`${tmp}/d/a\x1b[31mred.ts`, 'Deno.cron("x", "0 * * * *", () => {});');
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", CLI, "cron", "extract", tmp],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const err = new TextDecoder().decode(o.stderr);
+    assert.match(err, /d\/a\[31mred\.ts:1/);
+    // deno-lint-ignore no-control-regex
+    assert.equal(/[\x00-\x08\x0b-\x1f\x7f]/.test(err), false);
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+Deno.test("extract: line numbers are tracked without quadratic work (20,000 calls)", () => {
+  const n = 20000;
+  const text = Array.from({ length: n }, (_, i) => `Deno.cron("j${i}", "0 * * * *", () => {});`).join("\n");
+  const t0 = performance.now();
+  const calls = extractCrons("big.ts", text);
+  assert.ok(performance.now() - t0 < 2000);
+  assert.equal(calls.length, n);
+  for (const i of [0, n / 2, n - 1]) assert.equal(calls[i].line, i + 1);
 });

@@ -77,6 +77,18 @@ Deno.test("export roundtrip, digest stable, header redacted", async () => {
   });
 });
 
+Deno.test("export from a source that cannot be opened leaves no .tmp, and a second export works", async () => {
+  await withTmp(async (dir) => {
+    const out = `${dir}/o.ndjson`;
+    let failed = false;
+    await exportKv(`${dir}/missing-dir/src.kv`, { out, log: noop }).catch(() => (failed = true));
+    strictEqual(failed, true);
+    strictEqual(await Deno.stat(`${out}.tmp`).catch(() => null), null);
+    const r = await exportKv(await makeSource(dir), { out, log: noop });
+    strictEqual(r.count, 6);
+  });
+});
+
 Deno.test("export prefix and header without token", async () => {
   await withTmp(async (dir) => {
     const src = await makeSource(dir);
@@ -92,7 +104,12 @@ Deno.test("export prefix and header without token", async () => {
       `https://u:${TOKEN}@api.deno.com/v2/databases/x/connect?t=${TOKEN}`,
     );
     strictEqual(red.includes(TOKEN), false);
-    strictEqual(red, "https://api.deno.com/v2/databases/x/connect");
+    strictEqual(red, "https://api.deno.com"); // origin only: the path carries the database id
+    strictEqual(redactSource("/home/me/secret/dir/src.kv"), "src.kv");
+    strictEqual(redactSource("C:\\Users\\me\\src.kv"), "src.kv");
+    strictEqual(redactSource("/home/me/secret/dir/"), "dir"); // trailing slash: not the full path
+    strictEqual(redactSource(":memory:"), ":memory:");
+    strictEqual(JSON.parse((await Deno.readTextFile(`${dir}/p.ndjson`)).split("\n")[0]).source, "src.kv");
   });
 });
 
@@ -168,6 +185,8 @@ Deno.test("import: invalid line reports line number, nothing sent; dry-run and u
         JSON.stringify({ k: b64(encodeKey(["a"])), v: 5 }),
         JSON.stringify({ k: b64(encodeKey(["a"])), v: "garbage" }), // decodeValue fails
         JSON.stringify({ k: "AAAA", v: encodeValue(1) }), // not a valid key encoding
+        JSON.stringify({ k: b64(new Uint8Array([0x1d, 0x01, 0x05])), v: encodeValue(1) }), // non-canonical 5
+        JSON.stringify({ k: b64(new Uint8Array([0x16, 0x00, 0x05])), v: encodeValue(1) }), // non-canonical 5
         JSON.stringify({ k: b64(encodeKey(["k".repeat(2100)])), v: encodeValue(1) }),
         JSON.stringify({ k: b64(encodeKey(["a"])), v: JSON.stringify(["a", ...Array(9000).fill(0.5)]) }),
       ].join("\n") + "\n",
@@ -180,9 +199,9 @@ Deno.test("import: invalid line reports line number, nothing sent; dry-run and u
         log: noop,
       })
         .catch((e) => e);
-      for (const n of [3, 4, 5, 6, 7, 8]) strictEqual(new RegExp(`line ${n}:`).test(err.message), true, `line ${n}`);
+      for (const n of [3, 4, 5, 6, 7, 8, 9, 10]) strictEqual(new RegExp(`line ${n}:`).test(err.message), true, `line ${n}`);
       strictEqual(/line 2:/.test(err.message), false);
-      strictEqual(/line 7: key size/.test(err.message) && /line 8: value too large/.test(err.message), true);
+      strictEqual(/line 9: key size/.test(err.message) && /line 10: value too large/.test(err.message), true);
       strictEqual(f.calls.length, 0);
       const http = await importFile(bad, {
         url: "http://evil.example.com/",
@@ -255,6 +274,23 @@ Deno.test("export file is private (0600)", async () => {
   await exportKv(src, { out: `${dir}/o.ndjson`, log: () => {} });
   strictEqual((await Deno.stat(`${dir}/o.ndjson`)).mode! & 0o777, 0o600);
   await Deno.remove(dir, { recursive: true });
+});
+
+Deno.test("export refuses a pre-existing temp file or symlink and writes nothing", async () => {
+  await withTmp(async (dir) => {
+    const src = await makeSource(dir);
+    const out = `${dir}/o.ndjson`;
+    await Deno.writeTextFile(`${out}.tmp`, "planted");
+    const err = await exportKv(src, { out, log: noop }).catch((e) => e);
+    strictEqual(/already exists/.test(err.message), true);
+    strictEqual(await Deno.readTextFile(`${out}.tmp`), "planted");
+    strictEqual(await Deno.stat(out).catch(() => null), null);
+    await Deno.remove(`${out}.tmp`);
+    await Deno.writeTextFile(`${dir}/target`, "keep");
+    await Deno.symlink(`${dir}/target`, `${out}.tmp`);
+    await exportKv(src, { out, log: noop }).then(() => strictEqual(true, false), () => {});
+    strictEqual(await Deno.readTextFile(`${dir}/target`), "keep");
+  });
 });
 
 Deno.test("import refuses redirects (data must not follow to another origin)", async () => {

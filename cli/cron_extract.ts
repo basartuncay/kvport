@@ -14,6 +14,10 @@ export interface CronCall {
 
 class NotStatic extends Error {}
 
+/** Scanned code is untrusted: drop control characters (ANSI escapes) before text from it reaches a terminal. Keeps tab and newline. */
+// deno-lint-ignore no-control-regex -- matching control characters is the point
+export const stripControl = (s: string) => s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
+
 /** Reads one JS literal at `s[i]`; returns [value, index after it]. */
 function literal(s: string, i: number): [unknown, number] {
   i = skip(s, i);
@@ -36,7 +40,7 @@ function literal(s: string, i: number): [unknown, number] {
   if (n) return [Number(n[0]), i + n[0].length];
   if (c === "[" || c === "{") {
     const arr = c === "[";
-    const out: Record<string, unknown> | unknown[] = arr ? [] : {};
+    const out: Record<string, unknown> | unknown[] = arr ? [] : Object.create(null); // a "__proto__" key stays plain data
     i = skip(s, i + 1);
     while (s[i] !== (arr ? "]" : "}")) {
       if (arr) {
@@ -111,8 +115,10 @@ export function extractCrons(file: string, text: string): CronCall[] {
   const out: CronCall[] = [];
   const { text: src, code } = blank(text);
   text = src;
+  let line = 1, last = 0; // line of the previous match: count only the newlines since then (not from the start each time)
   for (const m of code.matchAll(/(?:Deno\.cron|\bcron\.register)\(/g)) {
-    const line = text.slice(0, m.index).split("\n").length;
+    for (let p = text.indexOf("\n", last); p >= 0 && p < m.index!; p = text.indexOf("\n", p + 1)) line++;
+    last = m.index!;
     const call: CronCall = { file, line, warnings: [] };
     out.push(call);
     let i = m.index! + m[0].length;
@@ -120,7 +126,7 @@ export function extractCrons(file: string, text: string): CronCall[] {
       const [name, j] = literal(text, i);
       i = skip(text, j);
       if (typeof name !== "string" || text[i] !== ",") throw new NotStatic();
-      call.name = name;
+      call.name = stripControl(name);
       checkCronName(name);
       const [schedule] = literal(text, i + 1);
       if (typeof schedule !== "string" && (typeof schedule !== "object" || Array.isArray(schedule))) {
@@ -130,7 +136,9 @@ export function extractCrons(file: string, text: string): CronCall[] {
       call.cron = r.cron;
       call.warnings = r.warnings;
     } catch (e) {
-      call.error = e instanceof NotStatic ? "name or schedule is not a literal; write the trigger by hand" : (e as Error).message;
+      call.error = e instanceof NotStatic
+        ? "name or schedule is not a literal; write the trigger by hand"
+        : stripControl((e as Error).message);
     }
   }
   return out;
