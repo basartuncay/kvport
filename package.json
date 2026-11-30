@@ -1,0 +1,37 @@
+{
+  "name": "kvport",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/basartuncay/kvport"
+  },
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:workerd": "vitest run",
+    "test:deno": "deno test -A --unstable-kv tests/",
+    "test:shortlinks": "bash examples/shortlinks/test.sh"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.23.0",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12",
+    "wrangler": "^4.169.1"
+  },
+  "allowScripts": {
+    "workerd@1.20260815.1": true,
+    "workerd@1.20261118.1": true,
+    "esbuild@0.28.1": true,
+    "esbuild@0.28.2": true
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "overrides": {
+    "undici": "^7.30.2",
+    "sharp": "^0.35.5",
+    "zod": "^4.6.6"
+  }
+}

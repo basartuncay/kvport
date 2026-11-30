@@ -1,0 +1,1 @@
+const kv = Deno.openKv();

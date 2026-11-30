@@ -1,6 +1,7 @@
-> **Showcase.** The source code of this project is private. Contact me for access or a demo: https://github.com/basartuncay
-
 # kvport
+
+[![test](https://github.com/basartuncay/kvport/actions/workflows/test.yml/badge.svg)](https://github.com/basartuncay/kvport/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Status: alpha. Import, verify and the example Worker were checked once on a real Cloudflare account (2026-11-30, see Limitations).
 
@@ -10,7 +11,7 @@ kvport puts a `Deno.Kv`-compatible API (get, getMany, set, delete, list, atomic 
 
 ## Why kvport
 
-Deno Deploy is going away and Deno KV goes with it. The Cloudflare product that looks like a replacement, Workers KV, is eventually consistent, so code that relies on `kv.atomic().check(...)` cannot move to it unchanged. kvport exists so that code can keep its API: the same calls, backed by a store that is strongly consistent. It is a migration path, not a new database, and it only covers what Deno KV does (see COMPAT.md for the differences).
+Deno Deploy is going away and Deno KV goes with it. The Cloudflare product that looks like a replacement, Workers KV, is eventually consistent, so code that relies on `kv.atomic().check(...)` cannot move to it unchanged. kvport exists so that code can keep its API: the same calls, backed by a store that is strongly consistent. It is a migration path, not a new database, and it only covers what Deno KV does (see [COMPAT.md](COMPAT.md) for the differences).
 
 ## 60-second quickstart
 
@@ -18,7 +19,7 @@ You need Deno, Node 22.12+ with wrangler (`.nvmrc` pins 24; `nvm use` is optiona
 
 ```sh
 # 1. See which KV features your code uses (and the cron triggers you need)
-deno run -A --unstable-kv cli/main.ts scan ./my-app
+deno run --allow-read --unstable-kv cli/main.ts scan ./my-app
 
 # 2. Stop writes to the source, then export (local file or KV Connect URL)
 deno run -A --unstable-kv cli/main.ts export ./data.kv -o out.ndjson
@@ -75,7 +76,7 @@ export default {
 };
 ```
 
-Delivery is at least once, so make the handler idempotent. Limits and differences: COMPAT.md, design notes: docs/queues.md.
+Delivery is at least once, so make the handler idempotent. Limits and differences: [COMPAT.md](COMPAT.md#queues), design notes: [docs/queues.md](docs/queues.md).
 
 ### Watch
 
@@ -86,7 +87,7 @@ const stream = openKv(env.KVPORT).watch([["game", id]]);
 for await (const [game] of stream) send(game.value); // e.g. to a browser over SSE or a WebSocket
 ```
 
-The stream runs over a hibernatable WebSocket to the Durable Object, which can sleep while nothing changes, and reconnects on its own. Limits and differences: COMPAT.md, design notes: docs/watch.md.
+The stream runs over a hibernatable WebSocket to the Durable Object, which can sleep while nothing changes, and reconnects on its own. Limits and differences: [COMPAT.md](COMPAT.md#watch), design notes: [docs/watch.md](docs/watch.md).
 
 ### Cron
 
@@ -103,9 +104,9 @@ cron.register("cleanup", { hour: { every: 6 } }, { backoffSchedule: [1000] }, as
 export default { scheduled: cron.dispatch /* , fetch ... */ };
 ```
 
-`deno run -A cli/main.ts cron extract src/index.ts` prints `{ "triggers": { "crons": ["0 */6 * * *"] } }` for `wrangler.jsonc`, and warns where Cloudflare's cron syntax may read a schedule differently. Runs of one name never overlap (lease row in the Durable Object), and failed runs are retried by its alarm. Limits and differences: COMPAT.md, design notes: docs/cron.md.
+`deno run --allow-read cli/main.ts cron extract src/index.ts` prints `{ "triggers": { "crons": ["0 */6 * * *"] } }` for `wrangler.jsonc`, and warns where Cloudflare's cron syntax may read a schedule differently. Runs of one name never overlap (lease row in the Durable Object), and failed runs are retried by its alarm. Limits and differences: [COMPAT.md](COMPAT.md#cron), design notes: [docs/cron.md](docs/cron.md).
 
-`wrangler.jsonc` needs the Durable Object binding and a SQLite migration; see `examples/worker/wrangler.jsonc`. The full procedure, with a cutover checklist and rollback, is in docs/migration.md.
+`wrangler.jsonc` needs the Durable Object binding and a SQLite migration; see `examples/worker/wrangler.jsonc`. The full procedure, with a cutover checklist and rollback, is in [docs/migration.md](docs/migration.md).
 
 ## API compatibility
 
@@ -117,11 +118,11 @@ export default { scheduled: cron.dispatch /* , fetch ... */ };
 | `KvU64`, versionstamps (20 hex chars) | supported; versionstamps are not the ones Deno issued |
 | `enqueue`, `atomic().enqueue` | supported; delivery by Durable Object alarm, at least once, with `delay`, `backoffSchedule`, `keysIfUndelivered` |
 | `listenQueue` | replaced by an `onQueue(value, kv)` override in a `KvPortDO` subclass; `kv.listenQueue()` throws |
-| `watch` | supported, with `raw`; over a hibernatable WebSocket to the Durable Object, reconnects on its own (docs/watch.md) |
-| `Deno.cron` | `cron.register` (same arguments) + `scheduled: cron.dispatch`; no overlap per name, `backoffSchedule` retries by alarm; triggers from `kvport cron extract` (docs/cron.md) |
+| `watch` | supported, with `raw`; over a hibernatable WebSocket to the Durable Object, reconnects on its own ([docs/watch.md](docs/watch.md)) |
+| `Deno.cron` | `cron.register` (same arguments) + `scheduled: cron.dispatch`; no overlap per name, `backoffSchedule` retries by alarm; triggers from `kvport cron extract` ([docs/cron.md](docs/cron.md)) |
 | `close()`, `Symbol.dispose` | no-ops |
 
-Limits, error types and every known difference: COMPAT.md.
+Limits, error types and every known difference: [COMPAT.md](COMPAT.md).
 
 ## Tech stack
 
@@ -140,12 +141,12 @@ CLI (Deno)  --NDJSON over HTTP, admin token-->  admin routes (/__kvport/import, 
 - **Client** (`src/client.ts`): implements the `Deno.Kv` surface, checks arguments and limits the way the oracle does, and calls the Durable Object. Keys travel as `ArrayBuffer`.
 - **Codecs** (`src/codec/`): key encoding, value encoding and `KvU64`.
 - **Durable Object** (`src/do.ts`): the whole database lives in its SQLite storage. Queue messages, watch registrations and the cron lease are rows in the same database, and one alarm is armed for the earliest of the next expiry and the next due message.
-- **Queues, watch, cron**: design notes, with the Deno behaviour they copy, are in docs/queues.md, docs/watch.md and docs/cron.md.
+- **Queues, watch, cron**: design notes, with the Deno behaviour they copy, are in [docs/queues.md](docs/queues.md), [docs/watch.md](docs/watch.md) and [docs/cron.md](docs/cron.md).
 - **CLI and admin routes** (`cli/`, `src/admin.ts`): `export` reads a Deno KV through `list`, `import` posts batches to the admin route, `verify` compares SHA-256 digests of both sides.
 
 ## How it is tested
 
-The same conformance cases run against two targets: `Deno.openKv(":memory:")` on real Deno (the oracle) and kvport inside workerd. Where Deno's behaviour (key order, limits, error types) disagreed with my assumptions, the oracle won and the case encodes Deno's behaviour. There are 152 conformance cases (10 of them for queues, 13 for watch), and all 152 pass on both targets. Queue delivery is tested on workerd only (`tests/queue.test.ts`), since Deno delivers to `listenQueue` and kvport to an alarm; the Deno-side delivery facts are in docs/queues.md. The watch transport (reconnect, limits, cleanup) is tested on workerd in `tests/watch.test.ts`.
+The same conformance cases run against two targets: `Deno.openKv(":memory:")` on real Deno (the oracle) and kvport inside workerd. Where Deno's behaviour (key order, limits, error types) disagreed with my assumptions, the oracle won and the case encodes Deno's behaviour. There are 153 conformance cases (10 of them for queues, 13 for watch), and all 153 pass on both targets. Queue delivery is tested on workerd only (`tests/queue.test.ts`), since Deno delivers to `listenQueue` and kvport to an alarm; the Deno-side delivery facts are in [docs/queues.md](docs/queues.md). The watch transport (reconnect, limits, cleanup) is tested on workerd in `tests/watch.test.ts`.
 
 ```sh
 npm ci                                       # once; deno test needs node_modules too
@@ -155,13 +156,13 @@ bash scripts/e2e.sh                          # 5000 entries end to end
 bash examples/shortlinks/test.sh             # demo app: one spec on Deno and on workerd
 ```
 
-Results on 2026-11-20: `deno test` 261 passed, 0 failed (152 conformance cases plus codec, CLI, scanner and cron tests); `npx vitest run` 210 passed (152 conformance cases plus Durable Object, queue-delivery, watch, cron and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
+Results on 2026-11-30: `deno test` 274 passed, 0 failed (153 conformance cases plus codec, CLI, scanner and cron tests); `npx vitest run` 212 passed (153 conformance cases plus Durable Object, queue-delivery, watch, cron and admin-route tests); `scripts/e2e.sh` PASS with equal digests for 5000 entries.
 
 `scripts/e2e.sh` seeds 5000 entries into a Deno KV file, exports, imports into `wrangler dev --local`, and compares SHA-256 digests of both sides. It then corrupts one line of the file and checks that `verify` exits non-zero.
 
 ## Limitations
 
-- `Deno.cron`: handlers run in the `"default"` database's Durable Object, and a scheduled run replaces a pending retry (docs/cron.md).
+- `Deno.cron`: handlers run in the `"default"` database's Durable Object, and a scheduled run replaces a pending retry ([docs/cron.md](docs/cron.md)).
 - `watch`: at most 10 000 watchers per database and 1 000 per key; the stream belongs to the Worker request that opened it.
 - Queue handlers run inside the Durable Object, one message at a time per database. Messages still queued in Deno are not exported.
 - `export` pages through `list`, so it is not a snapshot. Stop writes first.
@@ -181,11 +182,11 @@ Results on 2026-11-20: `deno test` 261 passed, 0 failed (152 conformance cases p
 
 ## What I learned
 
-- Probe the real system before writing the spec. My assumptions about key order, limit errors and which errors throw synchronously were wrong in several places, so the Deno oracle became the spec and the conformance cases encode its behaviour (docs/plans/quirks.md).
-- Deno does not validate everything it seems to: `keysIfUndelivered` is accepted unchecked, so kvport had to choose its own limits and say so (docs/queues.md).
-- Platform limits shape the design: the 15-minute wall time of an alarm led to a delivery budget, and workerd rejects alarms after the year 2189 (`src/do.ts`, docs/queues.md).
-- Alarms fire for real under vitest-pool-workers, so a queue test that enqueues with no delay can race the test's own `runDurableObjectAlarm`. The tests enqueue with a delay and run the alarm themselves (docs/plans/quirks.md).
-- A hibernatable WebSocket suits `watch` better than a streamed response, because the Durable Object can sleep while nothing changes (docs/watch.md).
+- Probe the real system before writing the spec. My assumptions about key order, limit errors and which errors throw synchronously were wrong in several places, so the Deno oracle became the spec and the conformance cases encode its behaviour ([docs/internals.md](docs/internals.md)).
+- Deno does not validate everything it seems to: `keysIfUndelivered` is accepted unchecked, so kvport had to choose its own limits and say so ([docs/queues.md](docs/queues.md)).
+- Platform limits shape the design: the 15-minute wall time of an alarm led to a delivery budget, and workerd rejects alarms after the year 2189 (`src/do.ts`, [docs/queues.md](docs/queues.md)).
+- Alarms fire for real under vitest-pool-workers, so a queue test that enqueues with no delay can race the test's own `runDurableObjectAlarm`. The tests enqueue with a delay and run the alarm themselves ([docs/internals.md](docs/internals.md)).
+- A hibernatable WebSocket suits `watch` better than a streamed response, because the Durable Object can sleep while nothing changes ([docs/watch.md](docs/watch.md)).
 - Say what is not verified. This is alpha; one real-Cloudflare run so far, cron and watch only tested locally (see Limitations).
 
 ## Layout

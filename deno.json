@@ -1,0 +1,7 @@
+{
+  "unstable": ["kv", "cron"],
+  "compilerOptions": { "lib": ["deno.window", "deno.unstable"] },
+  "fmt": { "lineWidth": 140, "include": ["src", "cli", "tests", "scripts", "examples", "*.ts"], "exclude": ["tests/fixtures"] },
+  "lint": { "exclude": ["tests/fixtures"] },
+  "exclude": ["tests/workerd.test.ts", "tests/do.test.ts", "tests/admin.test.ts", "tests/queue.test.ts", "tests/watch.test.ts", "tests/cron.test.ts", "tests/worker.ts", "examples/shortlinks/worker/app.test.ts", "examples/shortlinks/worker/vitest.config.ts", "node_modules", ".wrangler"]
+}

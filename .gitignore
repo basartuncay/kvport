@@ -1,0 +1,13 @@
+node_modules
+.wrangler
+.dev.vars
+*.ndjson
+*.kv
+*.kv-shm
+*.kv-wal
+.env*
+.claude/
+/CLAUDE.md
+.DS_Store
+/launch/
+/docs/plans/
