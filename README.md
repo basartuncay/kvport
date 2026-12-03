@@ -199,6 +199,10 @@ tests/      conformance cases, workerd and Deno tests
 scripts/    seed and e2e
 ```
 
+## Feedback
+
+If this was useful to you, a ⭐ on GitHub helps others find it. Bug reports, questions and results that disagree with mine are welcome as [issues](https://github.com/basartuncay/kvport/issues).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
